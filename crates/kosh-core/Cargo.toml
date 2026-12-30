@@ -1,0 +1,10 @@
+[package]
+name = "kosh-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Kosh Explorer without a window: file operations, order, tabs, search words, settings, journal, texts"
+
+[dependencies]
+unicode-segmentation = "1.10"
