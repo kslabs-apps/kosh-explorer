@@ -27,6 +27,31 @@ pub enum ReparseKind {
     AppExecLink,
     /// Cloud placeholder reparse point (`IO_REPARSE_TAG_CLOUD*`). Never hydrate silently.
     Cloud,
+    /// Unrecognized reparse tag: treat strictly as "do not touch" (never copy, move, or delete).
+    Unknown,
+}
+
+impl ReparseKind {
+    /// Returns true for reparse points Kosh Explorer must never modify, follow, or delete.
+    pub fn is_untouchable(self) -> bool {
+        matches!(self, ReparseKind::AppExecLink | ReparseKind::Unknown)
+    }
+}
+
+/// An entry in a folder that could not be read during listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableEntry {
+    pub path: PathBuf,
+    pub kind: io::ErrorKind,
+    pub raw_os_error: Option<i32>,
+}
+
+/// Kind of file metadata that could not be preserved during copy/move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetadataKind {
+    Permissions,
+    ExtendedAttributes,
+    AlternateStreams,
 }
 
 /// The same number on the same volume is the same file, whatever the path says (F5).
@@ -42,6 +67,8 @@ pub struct Meta {
     pub len: u64,
     pub modified: Option<SystemTime>,
     pub readonly: bool,
+    /// Unix POSIX permission mode bits (`0o7777`) when available.
+    pub mode: Option<u32>,
     pub id: Option<FileId>,
     /// Cloud-only placeholder (OneDrive `RECALL_ON_DATA_ACCESS`/`OFFLINE`, macOS `SF_DATALESS`) (F16).
     pub cloud_only: bool,
@@ -118,6 +145,10 @@ pub fn temp_rename_name(nonce: u64) -> OsString {
 pub trait Fs: Send + Sync {
     fn meta(&self, path: &Path) -> io::Result<Meta>;
     fn list(&self, folder: &Path) -> io::Result<Vec<Entry>>;
+    /// Lists a folder and also returns any entries that could not be read, instead of silently dropping them.
+    fn list_checked(&self, folder: &Path) -> io::Result<(Vec<Entry>, Vec<UnreadableEntry>)> {
+        Ok((self.list(folder)?, Vec::new()))
+    }
     /// The path with every link, junction, `..`, and `\\?\` spelling resolved (F4).
     fn real_path(&self, path: &Path) -> io::Result<PathBuf>;
     /// The volume of an existing folder or file.
@@ -127,6 +158,11 @@ pub trait Fs: Send + Sync {
     /// of the source bytes during the copy (F1, F2). Returns the SHA-256 digest of the source bytes.
     /// A stop is `Interrupted`. What was written until an error may stay under `to`: the caller removes it.
     fn copy_file_hashed(&self, from: &Path, to: &Path, tick: Tick) -> io::Result<[u8; 32]>;
+    /// Best-effort copy of extra metadata (macOS xattrs/tags/quarantine, Windows `Zone.Identifier` ADS).
+    /// Returns the kinds that could NOT be preserved so callers report them honestly.
+    fn copy_metadata(&self, _from: &Path, _to: &Path) -> Vec<MetadataKind> {
+        Vec::new()
+    }
     /// Flushes `path` to durable storage (`sync_all` / `FlushFileBuffers`) and re-reads it bypassing
     /// OS cache where supported (`F_NOCACHE` / `FILE_FLAG_NO_BUFFERING`), returning its SHA-256 digest (F2).
     fn sync_and_hash_uncached(&self, path: &Path, tick: Tick) -> io::Result<[u8; 32]>;

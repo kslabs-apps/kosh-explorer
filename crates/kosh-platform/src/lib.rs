@@ -5,7 +5,10 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use kosh_core::fsys::{Bin, Entry, Fs, Meta, ReparseKind, Tick, Volume};
+use kosh_core::fsys::{Bin, Entry, Fs, Meta, ReparseKind, Volume};
+#[cfg(unix)]
+use kosh_core::fsys::Tick;
+#[cfg(unix)]
 use kosh_core::sha256::Sha256;
 
 #[cfg(unix)]
@@ -15,6 +18,8 @@ mod windows;
 
 #[cfg(unix)]
 pub use unix::{RealFs, is_macos_nocache_supported};
+#[cfg(target_os = "macos")]
+pub use unix::trash_item_returning_path;
 #[cfg(windows)]
 pub use windows::RealFs;
 
@@ -30,6 +35,7 @@ pub fn assert_ai_dev_test_path(path: &Path) -> io::Result<()> {
 }
 
 /// Streams a file through SHA-256 without loading it into memory.
+#[cfg(unix)]
 pub(crate) fn stream_hash_reader(
     reader: &mut dyn io::Read,
     tick: Tick<'_>,

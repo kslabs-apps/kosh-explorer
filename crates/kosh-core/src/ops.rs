@@ -8,7 +8,10 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::fsys::{Bin, Fs, Kind, Meta, ReparseKind, temp_part_name, temp_rename_name};
+use crate::fsys::{
+    Bin, Fs, Kind, Meta, MetadataKind, ReparseKind, UnreadableEntry, temp_part_name,
+    temp_rename_name,
+};
 use crate::names::{self, BadName};
 
 static NONCE: AtomicU64 = AtomicU64::new(1);
@@ -106,6 +109,7 @@ pub enum SkipReason {
     PermissionDenied,
     LinkNotPermitted,
     AppExecLink,
+    UnknownReparse,
     CloudDeclined,
     ReadOnlyDeclined,
     SourceChanged,
@@ -130,11 +134,19 @@ pub struct ProgressInfo {
     pub items_total: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetadataWarning {
+    pub path: PathBuf,
+    pub kind: MetadataKind,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub completed: u64,
     pub bytes_copied: u64,
     pub skipped: Vec<SkippedItem>,
+    /// Metadata (e.g., xattrs/tags/quarantine/ADS) that could not be preserved for a copied/moved file.
+    pub metadata_warnings: Vec<MetadataWarning>,
     pub cancelled: bool,
     /// Set if job halted early because target ran out of space (F10).
     pub space_missing: Option<u64>,
@@ -256,6 +268,44 @@ fn is_inside_or_same(fs: &dyn Fs, source_dir: &Path, target_dir: &Path, case_ins
     let b = normalize_for_inside_check(&real_dst, case_insensitive);
     // Component-based starts_with: C:\Work2 does NOT start_with C:\Work (F4).
     Ok(b.starts_with(&a))
+}
+
+/// Canonicalizes the parent folder + entry name WITHOUT dereferencing the entry itself,
+/// so self-move protection works even for symlinks, folders, and cloud placeholders (F5, F7).
+fn canonical_entry_key(fs: &dyn Fs, path: &Path, case_insensitive: bool) -> Option<(PathBuf, String)> {
+    let parent = path.parent()?;
+    let name = path.file_name()?;
+    let real_parent = fs.real_path(parent).ok()?;
+    let norm_parent = normalize_for_inside_check(&real_parent, case_insensitive);
+    let name_s = name.to_string_lossy();
+    let norm_name = if case_insensitive {
+        name_s.to_lowercase()
+    } else {
+        name_s.into_owned()
+    };
+    Some((norm_parent, norm_name))
+}
+
+fn is_same_entry_path(fs: &dyn Fs, src: &Path, target: &Path, case_insensitive: bool) -> bool {
+    let Some(a) = canonical_entry_key(fs, src, case_insensitive) else { return false };
+    let Some(b) = canonical_entry_key(fs, target, case_insensitive) else { return false };
+    a == b
+}
+
+fn skip_reason_for_reparse(reparse: ReparseKind) -> SkipReason {
+    if reparse == ReparseKind::Unknown {
+        SkipReason::UnknownReparse
+    } else {
+        SkipReason::AppExecLink
+    }
+}
+
+fn skip_reason_for_unreadable(u: &UnreadableEntry) -> SkipReason {
+    let err = match u.raw_os_error {
+        Some(code) => io::Error::from_raw_os_error(code),
+        None => io::Error::from(u.kind),
+    };
+    map_io_reason(&err)
 }
 
 fn map_io_reason(err: &io::Error) -> SkipReason {
@@ -471,9 +521,9 @@ fn run_copy_or_move(ctx: &mut Ctx<'_>, sources: &[PathBuf], dest_dir: &Path, is_
                 continue;
             }
         };
-        // F7: Skip AppExecLink / non-symlink reparse points safely.
-        if src_meta.reparse == ReparseKind::AppExecLink {
-            ctx.skip(src, SkipReason::AppExecLink);
+        // F7: Skip AppExecLink / unknown reparse points safely.
+        if src_meta.reparse.is_untouchable() {
+            ctx.skip(src, skip_reason_for_reparse(src_meta.reparse));
             continue;
         }
         // F4: Never copy or move a folder into itself or below itself.
@@ -495,7 +545,7 @@ fn run_copy_or_move(ctx: &mut Ctx<'_>, sources: &[PathBuf], dest_dir: &Path, is_
         if is_move {
             let same_vol = ctx.fs.volume(src).is_ok_and(|sv| sv.id == dst_vol.id);
             if same_vol {
-                move_same_volume(ctx, src, &src_meta, dest_dir, &target);
+                move_same_volume(ctx, src, &src_meta, dest_dir, &target, dst_vol.case_insensitive);
                 continue;
             }
         }
@@ -517,7 +567,19 @@ fn find_free_name(fs: &dyn Fs, dest_dir: &Path, name: &OsStr, is_folder: bool, w
     dest_dir.join(names::numbered(name, 10_000, is_folder, windows))
 }
 
-fn move_same_volume(ctx: &mut Ctx<'_>, src: &Path, src_meta: &Meta, dest_dir: &Path, target: &Path) {
+fn move_same_volume(
+    ctx: &mut Ctx<'_>,
+    src: &Path,
+    src_meta: &Meta,
+    dest_dir: &Path,
+    target: &Path,
+    case_insensitive: bool,
+) {
+    // F5: Compare canonical parent + name FIRST (works for folders, links, and cloud files).
+    if is_same_entry_path(ctx.fs, src, target, case_insensitive) {
+        ctx.skip(src, SkipReason::SameFile);
+        return;
+    }
     let dst_meta = ctx.fs.meta(target).ok();
     if let Some(dm) = dst_meta {
         // F5: Same OS file identity.
@@ -527,7 +589,7 @@ fn move_same_volume(ctx: &mut Ctx<'_>, src: &Path, src_meta: &Meta, dest_dir: &P
         }
         if src_meta.kind == Kind::Folder && dm.kind == Kind::Folder {
             // F9: Merge folder into existing folder.
-            merge_folder(ctx, src, dest_dir, target, true);
+            merge_folder(ctx, src, dest_dir, target, true, case_insensitive);
             return;
         }
         match resolve_conflict(ctx, src, target, &dm) {
@@ -643,18 +705,29 @@ fn copy_or_cross_move_item(
         ctx.report.cancelled = true;
         return;
     }
-    if src_meta.reparse == ReparseKind::AppExecLink {
-        ctx.skip(src, SkipReason::AppExecLink);
+    if src_meta.reparse.is_untouchable() {
+        ctx.skip(src, skip_reason_for_reparse(src_meta.reparse));
         return;
     }
     match src_meta.kind {
-        Kind::Folder => merge_folder(ctx, src, dest_dir, target, is_move),
-        Kind::Link => copy_or_move_link(ctx, src, src_meta, dest_dir, target, is_move),
+        Kind::Folder => merge_folder(ctx, src, dest_dir, target, is_move, dst_vol.case_insensitive),
+        Kind::Link => copy_or_move_link(ctx, src, src_meta, dest_dir, target, is_move, dst_vol.case_insensitive),
         Kind::File => copy_or_move_file(ctx, src, src_meta, dest_dir, target, is_move, dst_vol),
     }
 }
 
-fn merge_folder(ctx: &mut Ctx<'_>, src: &Path, dest_parent: &Path, target: &Path, is_move: bool) {
+fn merge_folder(
+    ctx: &mut Ctx<'_>,
+    src: &Path,
+    dest_parent: &Path,
+    target: &Path,
+    is_move: bool,
+    case_insensitive: bool,
+) {
+    if is_same_entry_path(ctx.fs, src, target, case_insensitive) {
+        ctx.skip(src, SkipReason::SameFile);
+        return;
+    }
     let target_dir = match ctx.fs.meta(target) {
         Ok(m) if m.kind == Kind::Folder => target.to_path_buf(),
         Ok(_) => {
@@ -675,13 +748,16 @@ fn merge_folder(ctx: &mut Ctx<'_>, src: &Path, dest_parent: &Path, target: &Path
         }
     };
 
-    let entries = match ctx.fs.list(src) {
-        Ok(e) => e,
+    let (entries, unreadable) = match ctx.fs.list_checked(src) {
+        Ok(res) => res,
         Err(e) => {
             ctx.skip(src, map_io_reason(&e));
             return;
         }
     };
+    for u in unreadable {
+        ctx.skip(&u.path, skip_reason_for_unreadable(&u));
+    }
     let dst_vol = match ctx.fs.volume(&target_dir) {
         Ok(v) => v,
         Err(e) => {
@@ -699,8 +775,8 @@ fn merge_folder(ctx: &mut Ctx<'_>, src: &Path, dest_parent: &Path, target: &Path
             ctx.skip(&child_src, SkipReason::InvalidName(bad));
             continue;
         }
-        if entry.reparse == ReparseKind::AppExecLink {
-            ctx.skip(&child_src, SkipReason::AppExecLink);
+        if entry.reparse.is_untouchable() {
+            ctx.skip(&child_src, skip_reason_for_reparse(entry.reparse));
             continue;
         }
         let child_meta = match ctx.fs.meta(&child_src) {
@@ -719,15 +795,32 @@ fn merge_folder(ctx: &mut Ctx<'_>, src: &Path, dest_parent: &Path, target: &Path
     }
 
     if is_move {
-        // F2: Remove source subdirectory ONLY when empty!
-        if ctx.fs.list(src).is_ok_and(|rem| rem.is_empty()) {
+        // F2: Remove source subdirectory ONLY when completely empty and readable!
+        if ctx
+            .fs
+            .list_checked(src)
+            .is_ok_and(|(rem, bad)| rem.is_empty() && bad.is_empty())
+        {
             let _ = ctx.fs.remove_folder(src);
         }
     }
     ctx.report.completed += 1;
 }
 
-fn copy_or_move_link(ctx: &mut Ctx<'_>, src: &Path, src_meta: &Meta, dest_dir: &Path, target: &Path, is_move: bool) {
+fn copy_or_move_link(
+    ctx: &mut Ctx<'_>,
+    src: &Path,
+    src_meta: &Meta,
+    dest_dir: &Path,
+    target: &Path,
+    is_move: bool,
+    case_insensitive: bool,
+) {
+    // F5: Compare canonical parent + name FIRST so replacing a link onto itself never deletes the only copy!
+    if is_same_entry_path(ctx.fs, src, target, case_insensitive) {
+        ctx.skip(src, SkipReason::SameFile);
+        return;
+    }
     let mut final_target = target.to_path_buf();
     let mut replacing = None;
     if let Ok(dm) = ctx.fs.meta(target) {
@@ -792,6 +885,12 @@ fn copy_or_move_file(
     is_move: bool,
     dst_vol: &crate::fsys::Volume,
 ) {
+    // F5: Compare canonical parent + name FIRST (works even if OS file ID is unavailable).
+    if is_same_entry_path(ctx.fs, src, target, dst_vol.case_insensitive) {
+        ctx.skip(src, SkipReason::SameFile);
+        return;
+    }
+
     // F10: FAT32 / volume max file size check per file.
     if let Some(limit) = dst_vol.largest_file
         && src_meta.len > limit
@@ -927,19 +1026,11 @@ fn copy_or_move_file(
         return;
     }
 
-    // F1 / F8: Sync temp file and apply source mtime + read-only mark (F14) BEFORE rename.
-    // Note: keep tmp writable until after rename if replacing on Windows, then set readonly if needed.
-    if let Err(e) = ctx.fs.finish(&tmp, src_meta) {
-        let _ = ctx.fs.remove_file(&tmp);
-        let reason = map_io_reason(&e);
-        if matches!(reason, SkipReason::DriveRemoved) {
-            ctx.report.drive_lost = true;
-        }
-        ctx.skip(src, reason);
-        return;
-    }
+    // Copy extra metadata (xattrs/tags/quarantine, Zone.Identifier ADS) while `tmp` is still writable.
+    let meta_warns = ctx.fs.copy_metadata(src, &tmp);
 
     // F2: Cross-volume move verification: uncached target-only SHA-256 re-read + source unchanged check.
+    // Runs BEFORE `finish()` marks `tmp` read-only so Windows `FlushFileBuffers` always has write access!
     if is_move {
         let dst_hash = {
             let mut verify_tick = |_done: u64| -> bool { !ctx.is_cancelled() };
@@ -980,6 +1071,17 @@ fn copy_or_move_file(
                 return;
             }
         }
+    }
+
+    // F1 / F8: Sync temp file and apply source mtime + mode + read-only mark (F14) BEFORE rename.
+    if let Err(e) = ctx.fs.finish(&tmp, src_meta) {
+        let _ = ctx.fs.remove_file(&tmp);
+        let reason = map_io_reason(&e);
+        if matches!(reason, SkipReason::DriveRemoved) {
+            ctx.report.drive_lost = true;
+        }
+        ctx.skip(src, reason);
+        return;
     }
 
     if ctx.is_cancelled() {
@@ -1032,6 +1134,12 @@ fn copy_or_move_file(
         }
     }
 
+    for kind in meta_warns {
+        ctx.report.metadata_warnings.push(MetadataWarning {
+            path: final_target.clone(),
+            kind,
+        });
+    }
     ctx.report.completed += 1;
     ctx.report.bytes_copied = ctx.report.bytes_copied.saturating_add(src_meta.len);
     ctx.info.items_done += 1;
@@ -1069,8 +1177,8 @@ fn run_delete(ctx: &mut Ctx<'_>, sources: &[PathBuf], permanent: bool) {
                 continue;
             }
         };
-        if meta.reparse == ReparseKind::AppExecLink {
-            ctx.skip(src, SkipReason::AppExecLink);
+        if meta.reparse.is_untouchable() {
+            ctx.skip(src, skip_reason_for_reparse(meta.reparse));
             continue;
         }
 
@@ -1132,26 +1240,32 @@ fn delete_permanent_item(ctx: &mut Ctx<'_>, path: &Path, meta: &Meta) {
             Err(e) => ctx.skip(path, map_io_reason(&e)),
         },
         Kind::Folder => {
-            let entries = match ctx.fs.list(path) {
-                Ok(e) => e,
+            let (entries, unreadable) = match ctx.fs.list_checked(path) {
+                Ok(res) => res,
                 Err(e) => {
                     ctx.skip(path, map_io_reason(&e));
                     return;
                 }
             };
+            for u in unreadable {
+                ctx.skip(&u.path, skip_reason_for_unreadable(&u));
+            }
             for entry in entries {
                 if ctx.is_cancelled() {
                     ctx.report.cancelled = true;
                     return;
                 }
                 let child = path.join(&entry.name);
-                if entry.reparse == ReparseKind::AppExecLink {
-                    ctx.skip(&child, SkipReason::AppExecLink);
+                if entry.reparse.is_untouchable() {
+                    ctx.skip(&child, skip_reason_for_reparse(entry.reparse));
                     continue;
                 }
-                let Ok(cm) = ctx.fs.meta(&child) else {
-                    ctx.skip(&child, SkipReason::Io(io::ErrorKind::NotFound));
-                    continue;
+                let cm = match ctx.fs.meta(&child) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        ctx.skip(&child, map_io_reason(&e));
+                        continue;
+                    }
                 };
                 delete_permanent_item(ctx, &child, &cm);
             }

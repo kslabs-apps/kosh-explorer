@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use kosh_core::drives::WatchRegistry;
-use kosh_core::fsys::{Bin, Entry, FileId, Fs, Kind, Meta, ReparseKind, Tick, Volume};
+use kosh_core::fsys::{Bin, Entry, FileId, Fs, Kind, Meta, MetadataKind, ReparseKind, Tick, UnreadableEntry, Volume};
 use kosh_core::names;
 use kosh_core::ops::{self, Answer, Job, Question, ReadOnlyAction, SkipReason};
 use kosh_core::sha256::Sha256;
@@ -532,6 +532,7 @@ impl Fs for RealTestFs {
             len: m.len(),
             modified: m.modified().ok(),
             readonly: m.permissions().readonly(),
+            mode: None,
             id: Some(FileId { volume: 1, file: 0 }),
             cloud_only: false,
             reparse: if kind == Kind::Link { ReparseKind::Symlink } else { ReparseKind::None },
@@ -682,4 +683,92 @@ fn real_disk_copy_rename_and_delete_inside_aidevtest() {
     assert_eq!(rep_rn.completed, 1);
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn self_move_skipped_without_file_id_for_file_folder_and_link() {
+    let fs = MockFs::default();
+    fs.add_volume("/c", vol(1, 100_000), Bin::Yes);
+    fs.mkdir("/c/dir");
+    fs.put_file("/c/file.txt", b"safe", false, false);
+    fs.put_link("/c/sym", "/c/file.txt", ReparseKind::Symlink);
+    // Strip OS file IDs to simulate Windows folders/links/cloud files.
+    for n in fs.state.lock().unwrap().nodes.values_mut() {
+        n.id = FileId { volume: 0, file: 0 };
+    }
+
+    let cancel = AtomicBool::new(false);
+    for p in ["/c/file.txt", "/c/dir", "/c/sym"] {
+        let rep = ops::run(
+            &fs,
+            Job::Move { sources: vec![PathBuf::from(p)], dest_dir: PathBuf::from("/c"), windows_rules: true },
+            &cancel,
+            &mut |_| panic!("self-move must skip without asking to replace"),
+            &mut |_| true,
+        );
+        assert_eq!(rep.completed, 0, "{p}");
+        assert_eq!(rep.skipped[0].reason, SkipReason::SameFile, "{p}");
+        assert!(fs.exists(p), "{p} must still exist");
+    }
+}
+
+#[test]
+fn unknown_reparse_skipped_and_unreadable_entries_reported() {
+    struct CustomFs {
+        inner: MockFs,
+    }
+    impl Fs for CustomFs {
+        fn meta(&self, path: &Path) -> io::Result<Meta> { self.inner.meta(path) }
+        fn list(&self, folder: &Path) -> io::Result<Vec<Entry>> { self.inner.list(folder) }
+        fn list_checked(&self, folder: &Path) -> io::Result<(Vec<Entry>, Vec<UnreadableEntry>)> {
+            let entries = self.inner.list(folder)?;
+            let mut bad = Vec::new();
+            if folder == Path::new("/c/src") {
+                bad.push(UnreadableEntry {
+                    path: folder.join("unreadable.bin"),
+                    kind: io::ErrorKind::PermissionDenied,
+                    raw_os_error: None,
+                });
+            }
+            Ok((entries, bad))
+        }
+        fn real_path(&self, path: &Path) -> io::Result<PathBuf> { self.inner.real_path(path) }
+        fn volume(&self, path: &Path) -> io::Result<Volume> { self.inner.volume(path) }
+        fn create_folder(&self, path: &Path) -> io::Result<()> { self.inner.create_folder(path) }
+        fn copy_file_hashed(&self, f: &Path, t: &Path, tick: Tick) -> io::Result<[u8; 32]> { self.inner.copy_file_hashed(f, t, tick) }
+        fn copy_metadata(&self, _f: &Path, _t: &Path) -> Vec<MetadataKind> { vec![MetadataKind::ExtendedAttributes] }
+        fn sync_and_hash_uncached(&self, p: &Path, tick: Tick) -> io::Result<[u8; 32]> { self.inner.sync_and_hash_uncached(p, tick) }
+        fn copy_link(&self, f: &Path, t: &Path) -> io::Result<()> { self.inner.copy_link(f, t) }
+        fn finish(&self, p: &Path, like: &Meta) -> io::Result<()> { self.inner.finish(p, like) }
+        fn rename_new(&self, f: &Path, t: &Path) -> io::Result<()> { self.inner.rename_new(f, t) }
+        fn replace(&self, f: &Path, t: &Path) -> io::Result<()> { self.inner.replace(f, t) }
+        fn set_readonly(&self, p: &Path, ro: bool) -> io::Result<()> { self.inner.set_readonly(p, ro) }
+        fn remove_file(&self, p: &Path) -> io::Result<()> { self.inner.remove_file(p) }
+        fn remove_link(&self, p: &Path, r: ReparseKind) -> io::Result<()> { self.inner.remove_link(p, r) }
+        fn remove_folder(&self, p: &Path) -> io::Result<()> { self.inner.remove_folder(p) }
+        fn bin(&self, p: &Path) -> Bin { self.inner.bin(p) }
+        fn recycle(&self, p: &Path) -> io::Result<()> { self.inner.recycle(p) }
+    }
+
+    let inner = MockFs::default();
+    inner.add_volume("/c", vol(1, 100_000), Bin::Yes);
+    inner.add_volume("/usb", vol(2, 100_000), Bin::No);
+    inner.mkdir("/c/src");
+    inner.put_file("/c/src/ok.txt", b"ok", false, false);
+    inner.put_link("/c/src/mystery", "/c/src/ok.txt", ReparseKind::Unknown);
+
+    let fs = CustomFs { inner };
+    let cancel = AtomicBool::new(false);
+    let rep = ops::run(
+        &fs,
+        Job::Move { sources: vec![PathBuf::from("/c/src")], dest_dir: PathBuf::from("/usb"), windows_rules: true },
+        &cancel,
+        &mut |_| Answer::Cancel,
+        &mut |_| true,
+    );
+    assert!(rep.skipped.iter().any(|s| s.path == Path::new("/c/src/unreadable.bin") && s.reason == SkipReason::PermissionDenied));
+    assert!(rep.skipped.iter().any(|s| s.path == Path::new("/c/src/mystery") && s.reason == SkipReason::UnknownReparse));
+    assert!(rep.metadata_warnings.iter().any(|w| w.kind == MetadataKind::ExtendedAttributes));
+    assert!(fs.inner.exists("/c/src"), "source folder with unreadable/untouchable entries must not be deleted");
+    assert!(fs.inner.exists("/c/src/mystery"));
 }

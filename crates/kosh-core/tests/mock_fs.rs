@@ -202,6 +202,7 @@ impl Fs for MockFs {
             len: n.data.len() as u64,
             modified: Some(n.modified),
             readonly: n.readonly,
+            mode: None,
             id: Some(n.id),
             cloud_only: n.cloud_only,
             reparse: n.reparse,

@@ -4,9 +4,12 @@
 //! 32 KB argv limit and keeping file paths out of process lists / Event Viewer).
 //! Launched strictly by sibling path next to `kosh.exe`, never via `PATH`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod protocol;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod win_recycle;
 
 use std::io::{self, Read, Write};
 
@@ -29,12 +32,18 @@ fn main() {
     let _ = io::stdout().flush();
 }
 
-fn handle_recycle(_paths: &[String]) -> Response {
-    // F11: On Windows, COM `IFileOperation::DeleteItems` with `protocol::RECYCLE_FLAGS`
-    // (`FOFX_RECYCLEONDELETE | FOF_ALLOWUNDO | FOF_NO_UI`) runs here once proven on Sumit-PC VHDX.
-    // Never silently permanently delete! Fail cleanly so Kosh Explorer shows its explicit prompt.
-    let _ = protocol::RECYCLE_FLAGS;
-    Response::Err("RECYCLE_UNAVAILABLE")
+fn handle_recycle(paths: &[String]) -> Response {
+    #[cfg(windows)]
+    {
+        win_recycle::recycle_items(paths)
+    }
+    #[cfg(not(windows))]
+    {
+        // F11: Windows COM `IFileOperation` lives in `win_recycle.rs`.
+        // On non-Windows hosts, fail cleanly without silently permanently deleting.
+        let _ = (paths, protocol::RECYCLE_FLAGS);
+        Response::Err("RECYCLE_UNAVAILABLE")
+    }
 }
 
 fn handle_open_with(_path: &str) -> Response {
