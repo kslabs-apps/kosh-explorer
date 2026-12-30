@@ -1,0 +1,13 @@
+[package]
+name = "kosh-shell"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "GPUI-free isolated helper process for Windows shell operations (Recycle Bin, Open With, context menu)"
+
+[[bin]]
+name = "kosh-shell"
+path = "src/main.rs"
+
+[dependencies]

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kosh-core"]
+members = ["crates/kosh-core", "crates/kosh-platform", "crates/kosh-shell"]
 resolver = "3"
 
 [workspace.package]

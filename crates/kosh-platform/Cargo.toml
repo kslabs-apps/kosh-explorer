@@ -1,0 +1,10 @@
+[package]
+name = "kosh-platform"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Kosh Explorer platform layer: fast listing, F_NOCACHE/FILE_FLAG_NO_BUFFERING, drives, watchers, extended paths"
+
+[dependencies]
+kosh-core = { path = "../kosh-core" }

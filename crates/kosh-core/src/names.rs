@@ -87,6 +87,66 @@ pub fn numbered(name: &OsStr, number: u32, folder: bool, windows: bool) -> OsStr
     format!("{stem}{tail}").into()
 }
 
+/// Shows hidden bidi override / direction characters visibly as `[U+XXXX]` (F17),
+/// preventing spoofed filenames like `photo\u{202E}gpj.exe` from looking like pictures.
+pub fn display_name(name: &OsStr) -> String {
+    let text = name.to_string_lossy();
+    let is_bidi = |c: char| {
+        matches!(
+            c,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+    };
+    if !text.contains(is_bidi) {
+        return text.into_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        if is_bidi(c) {
+            out.push_str(&format!("[U+{:04X}]", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Real file extension in lowercase (without leading dot), never fooled by bidi overrides (F17).
+pub fn real_extension(name: &OsStr) -> Option<String> {
+    let text = name.to_string_lossy();
+    let at = ending_at(&text);
+    if at >= text.len() {
+        return None;
+    }
+    let ext = text[at..].trim_start_matches('.');
+    (!ext.is_empty()).then(|| ext.to_lowercase())
+}
+
+/// Converts a Windows path to extended-length `\\?\` or `\\?\UNC\` form so paths >260 chars work (F17).
+pub fn windows_extended_path(path: &str) -> String {
+    if path.starts_with(r"\\?\") || path.starts_with(r"\\.\") {
+        return path.to_owned();
+    }
+    if let Some(unc) = path.strip_prefix(r"\\") {
+        format!(r"\\?\UNC\{unc}")
+    } else if path.len() >= 2 && path.as_bytes()[1] == b':' {
+        format!(r"\\?\{path}")
+    } else {
+        path.to_owned()
+    }
+}
+
+/// Strips a `\\?\` or `\\?\UNC\` prefix for display or component comparison normalization (F4).
+pub fn strip_windows_extended(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        path.to_owned()
+    }
+}
+
 /// Two names that differ only in the case of their letters.
 pub fn only_case_differs(a: &OsStr, b: &OsStr) -> bool {
     a != b && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
@@ -171,5 +231,37 @@ mod tests {
         assert!(only_case_differs(OsStr::new("Readme"), OsStr::new("README")));
         assert!(!only_case_differs(OsStr::new("Readme"), OsStr::new("Readme")));
         assert!(!only_case_differs(OsStr::new("Readme"), OsStr::new("Read me")));
+    }
+
+    #[test]
+    fn bidi_override_is_shown_and_real_extension_wins_f17() {
+        let spoof = OsStr::new("photo\u{202E}gpj.exe");
+        assert_eq!(display_name(spoof), "photo[U+202E]gpj.exe");
+        assert_eq!(real_extension(spoof).as_deref(), Some("exe"));
+
+        let isolate = OsStr::new("a\u{2066}b\u{2069}.pdf");
+        assert_eq!(display_name(isolate), "a[U+2066]b[U+2069].pdf");
+        assert_eq!(real_extension(isolate).as_deref(), Some("pdf"));
+        assert_eq!(real_extension(OsStr::new(".gitignore")), None);
+    }
+
+    #[test]
+    fn windows_extended_paths_f17() {
+        assert_eq!(windows_extended_path(r"C:\Work\file.txt"), r"\\?\C:\Work\file.txt");
+        assert_eq!(windows_extended_path(r"\\?\C:\Work"), r"\\?\C:\Work");
+        assert_eq!(windows_extended_path(r"\\server\share\dir"), r"\\?\UNC\server\share\dir");
+        assert_eq!(strip_windows_extended(r"\\?\UNC\server\share"), r"\\server\share");
+        assert_eq!(strip_windows_extended(r"\\?\C:\Work"), r"C:\Work");
+    }
+
+    #[test]
+    fn all_control_chars_and_reserved_names_refused_f15() {
+        for c in '\x00'..='\x1F' {
+            let s = format!("a{c}b");
+            assert!(matches!(check(&s, true), Err(BadName::Sign(_))), "control char {c:?}");
+        }
+        for name in ["CON", "PRN", "AUX", "NUL", "COM1", "COM9", "LPT1", "LPT9", "CON.txt", "nul.mp4", "com3.tar.gz", "lpt9.png", "foo ", "bar."] {
+            assert!(check(name, true).is_err(), "expected error for {name:?}");
+        }
     }
 }

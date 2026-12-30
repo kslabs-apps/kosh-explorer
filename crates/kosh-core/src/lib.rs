@@ -1,5 +1,16 @@
-//! Kosh Explorer without a window: what the core asks of a disk, and the rules for names.
+//! Kosh Explorer without a window: file operations (F1–F18), sorting, tabs, breadcrumbs,
+//! search words, settings, privacy-first journal, and EN/HI texts.
 #![forbid(unsafe_code)]
 
+pub mod crumbs;
+pub mod drives;
 pub mod fsys;
+pub mod journal;
 pub mod names;
+pub mod ops;
+pub mod search;
+pub mod settings;
+pub mod sha256;
+pub mod sort;
+pub mod tabs;
+pub mod text;

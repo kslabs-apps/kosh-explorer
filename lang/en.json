@@ -1,5 +1,66 @@
 {
   "app": {
     "name": "Kosh Explorer"
+  },
+  "nav": {
+    "quickAccess": "Quick access",
+    "drives": "Drives",
+    "notConnected": "Not connected"
+  },
+  "columns": {
+    "name": "Name",
+    "size": "Size",
+    "kind": "Kind",
+    "date": "Date"
+  },
+  "kinds": {
+    "images": "Images",
+    "films": "Films",
+    "music": "Music",
+    "documents": "Documents",
+    "archives": "Archives",
+    "folder": "Folder",
+    "file": "File"
+  },
+  "search": {
+    "placeholder": "Search files…",
+    "thisFolder": "This folder",
+    "everywhere": "Everywhere"
+  },
+  "actions": {
+    "newTab": "New tab",
+    "closeTab": "Close tab",
+    "split": "Split",
+    "copy": "Copy",
+    "move": "Move",
+    "paste": "Paste",
+    "rename": "Rename",
+    "delete": "Delete",
+    "deletePermanent": "Delete permanently",
+    "openFolder": "Open folder",
+    "settings": "Settings",
+    "cancel": "Cancel",
+    "replace": "Replace",
+    "keepBoth": "Keep both",
+    "skip": "Skip",
+    "applyAll": "Do the same for all others",
+    "confirm": "Continue",
+    "pause": "Pause",
+    "resume": "Resume"
+  },
+  "theme": {
+    "light": "Light",
+    "dark": "Dark",
+    "system": "System default"
+  },
+  "warnings": {
+    "readOnly": "This file is read-only. Replace or delete it anyway?",
+    "permanentDelete": "Delete permanently? This cannot be undone.",
+    "noRecycleBin": "This drive has no Recycle Bin. Delete for good?",
+    "cloudHydrate": "This file is only in the cloud. Download it now?",
+    "invalidName": "This name cannot be used on this system.",
+    "intoSelf": "A folder cannot be copied or moved into itself.",
+    "diskFull": "Not enough free space on the destination drive.",
+    "helperTimeout": "Windows shell helper stopped responding and was closed."
   }
 }
