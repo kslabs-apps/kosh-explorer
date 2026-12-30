@@ -166,7 +166,7 @@ fn hi(key: Key) -> &'static str {
         Key::CloudHydrateWarning => "यह फ़ाइल केवल क्लाउड में है। क्या अभी डाउनलोड करें?",
         Key::InvalidNameError => "यह नाम इस सिस्टम पर इस्तेमाल नहीं किया जा सकता।",
         Key::IntoSelfError => "किसी फ़ोल्डर को उसी के अंदर कॉपी या ले जाया नहीं जा सकता।",
-        Key::DiskFullError => "चुनें हुए ड्राइव में पर्याप्त जगह नहीं है।",
+        Key::DiskFullError => "चुने हुए ड्राइव में पर्याप्त जगह नहीं है।",
         Key::HelperTimeoutError => "Windows शेल हेल्पर ने जवाब देना बंद कर दिया और उसे बंद कर दिया गया।",
         Key::CountingSumSuffix => "+",
     }

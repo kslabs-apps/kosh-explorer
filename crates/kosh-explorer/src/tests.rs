@@ -1,0 +1,302 @@
+//! Automated tests for Kosh Explorer Step 4 (`69-kosh-explorer.md` §8).
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+use gpui::{Size, TestAppContext, px};
+use kosh_core::drives::{format_size, format_sum};
+use kosh_core::fsys::{Entry, Kind, ReparseKind};
+use kosh_core::ops::{Question, ReadOnlyAction};
+use kosh_core::search::SearchScope;
+use kosh_core::settings::{Language, Settings, Theme};
+use kosh_core::sort::SortBy;
+use kosh_core::tabs::ViewMode;
+use kosh_core::text::Key as CoreKey;
+
+use crate::state::{ActiveOp, ExplorerState, InstalledKsApps, ModalAction, ModalState, OpKind};
+use crate::strings::{UiKey, t, tc};
+use crate::theme::Colors;
+use crate::window::{KoshWindow, bind_keys};
+
+fn fake_entry(name: &str, kind: Kind, len: u64, modified: i64) -> Entry {
+    Entry {
+        name: OsString::from(name),
+        kind,
+        len,
+        modified,
+        hidden: name.starts_with('.'),
+        to_folder: kind == Kind::Folder,
+        cloud_only: false,
+        readonly: false,
+        reparse: ReparseKind::None,
+    }
+}
+
+#[test]
+fn en_hi_strings_have_complete_parity_and_fixed_disk_full_typo() {
+    for &key in UiKey::ALL_EXTRA {
+        let en = t(Language::English, key);
+        let hi = t(Language::Hindi, key);
+        assert!(!en.trim().is_empty(), "empty EN for {key:?}");
+        assert!(!hi.trim().is_empty(), "empty HI for {key:?}");
+    }
+    assert_eq!(
+        tc(Language::Hindi, CoreKey::DiskFullError),
+        "चुने हुए ड्राइव में पर्याप्त जगह नहीं है।"
+    );
+    assert_eq!(tc(Language::Hindi, CoreKey::KindImages), "इमेज");
+    assert_eq!(tc(Language::Hindi, CoreKey::ScopeThisFolder), "इस फ़ोल्डर में");
+    assert_eq!(tc(Language::Hindi, CoreKey::ScopeEverywhere), "हर जगह");
+
+    // Verify lang/hi.json matches fixed diskFull wording too.
+    let hi_json = include_str!("../../../lang/hi.json");
+    assert!(
+        hi_json.contains("चुने हुए ड्राइव में पर्याप्त जगह नहीं है।"),
+        "lang/hi.json missing fixed diskFull wording"
+    );
+    assert!(!hi_json.contains("चुनें हुए ड्राइव"));
+}
+
+#[test]
+fn polish_items_growing_sizes_and_pill_padding() {
+    let mut state = ExplorerState::new(PathBuf::from("/aiDevTest/demo"), Settings::default());
+    state.left_data.set_entries(
+        PathBuf::from("/aiDevTest/demo"),
+        vec![
+            fake_entry("Clips", Kind::Folder, 0, 10),
+            fake_entry("notes.txt", Kind::File, 1024, 11),
+        ],
+        state.settings.sort,
+        false,
+    );
+
+    // Polish #1: folder size is growing until walk finishes; footer sum carries `+`.
+    assert!(!state.left_data.sizing_complete);
+    let (sz, growing) = state.left_data.effective_size(&state.left_data.rows[0]);
+    assert_eq!(sz, 0);
+    assert!(growing);
+    assert_eq!(format_size(1024, true), "~1.0 KB…");
+    assert_eq!(format_sum(1024, false), "1.0 KB+");
+
+    state.left_data.update_folder_size(OsString::from("Clips"), 4096, true);
+    assert_eq!(format_size(4096, true), "~4.0 KB…");
+    assert_eq!(state.left_data.total_size, 5120);
+    state.left_data.mark_sizing_done();
+    assert!(state.left_data.sizing_complete);
+    assert_eq!(format_sum(5120, true), "5.0 KB");
+
+    // Polish #2: bottom scroll padding applies to single pane, or right pane only in split view.
+    assert!(!state.needs_pill_bottom_padding(false));
+    assert!(!state.needs_pill_bottom_padding(true));
+    state.active_op = Some(ActiveOp {
+        kind: OpKind::Copy,
+        item_count: 2,
+        bytes_done: 100,
+        bytes_total: 1000,
+        started_at: Instant::now(),
+        paused: Arc::new(AtomicBool::new(false)),
+        cancel: Arc::new(AtomicBool::new(false)),
+    });
+    assert!(state.needs_pill_bottom_padding(false), "single pane needs pill padding");
+    state.tabs.toggle_split();
+    assert!(!state.needs_pill_bottom_padding(false), "left pane does not need pill padding in split");
+    assert!(state.needs_pill_bottom_padding(true), "right pane needs pill padding in split");
+}
+
+#[test]
+fn ks_labs_context_menu_shows_only_installed_apps() {
+    let mut state = ExplorerState::new(PathBuf::from("/aiDevTest/demo"), Settings::default());
+    state.ks_apps = InstalledKsApps::default();
+    assert!(state.ks_context_actions(true, None).is_empty());
+    assert!(state.ks_context_actions(false, Some("mp4")).is_empty());
+
+    state.ks_apps = InstalledKsApps {
+        karya_code: true,
+        agni_forge: false,
+        jaiplayer: true,
+        potli_zip: true,
+    };
+    assert_eq!(
+        state.ks_context_actions(true, None),
+        [UiKey::OpenInKarya, UiKey::PackPotliZip]
+    );
+    assert_eq!(
+        state.ks_context_actions(false, Some("mp4")),
+        [UiKey::PlayInJaiPlayer, UiKey::PackPotliZip]
+    );
+    assert_eq!(
+        state.ks_context_actions(false, Some("zip")),
+        [UiKey::ExtractPotliZip]
+    );
+}
+
+#[test]
+fn safety_modals_default_to_safe_button_and_block_f14_apply_all() {
+    let perm = ModalState::from_question(
+        Question::ConfirmPermanentDelete { count: 3, first_name: "a.txt".into(), no_bin: true },
+        None,
+    );
+    assert!(!perm.allows_apply_all());
+    assert!(matches!(
+        perm,
+        ModalState::Question { focused_action: ModalAction::Cancel, .. }
+    ));
+
+    let ro = ModalState::from_question(
+        Question::ConfirmReadOnly { name: "lock.txt".into(), action: ReadOnlyAction::Replace },
+        None,
+    );
+    assert!(!ro.allows_apply_all(), "F14 must never allow apply-all");
+    assert!(matches!(
+        ro,
+        ModalState::Question { focused_action: ModalAction::Cancel, .. }
+    ));
+
+    let conflict = ModalState::from_question(
+        Question::Conflict {
+            source_name: "a.mp4".into(),
+            target_name: "a.mp4".into(),
+            same_file: false,
+            target_readonly: false,
+        },
+        None,
+    );
+    assert!(conflict.allows_apply_all());
+    assert!(matches!(
+        conflict,
+        ModalState::Question { focused_action: ModalAction::KeepBoth, .. }
+    ));
+}
+
+#[test]
+fn bidi_spoofed_file_renders_marker_and_real_kind() {
+    let mut state = ExplorerState::new(PathBuf::from("/aiDevTest/demo"), Settings::default());
+    state.left_data.set_entries(
+        PathBuf::from("/aiDevTest/demo"),
+        vec![fake_entry("photo\u{202E}gpj.exe", Kind::File, 42, 0)],
+        state.settings.sort,
+        false,
+    );
+    let r = &state.left_data.rows[0];
+    assert_eq!(r.display_name, "photo[U+202E]gpj.exe");
+    assert_eq!(r.ext.as_deref(), Some("exe"));
+    assert_eq!(r.kind_key(), UiKey::Core(CoreKey::KindFile));
+}
+
+#[test]
+fn theme_palette_has_distinct_light_and_dark_surfaces() {
+    let light = Colors::resolve(Theme::Light, true);
+    let dark = Colors::resolve(Theme::Dark, false);
+    assert!(!light.dark && dark.dark);
+    assert_ne!(light.bg, dark.bg);
+    assert_ne!(light.accent, dark.accent);
+}
+
+#[gpui::test]
+fn virtualized_100k_rows_draws_under_80_rows(cx: &mut TestAppContext) {
+    cx.update(bind_keys);
+    let entries: Vec<Entry> = (0..100_000u32)
+        .map(|i| fake_entry(&format!("file-{i:06}.txt"), Kind::File, u64::from(i + 1), 1_700_000_000))
+        .collect();
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        KoshWindow::new_synthetic(PathBuf::from("/aiDevTest/big"), entries, Settings::default(), cx)
+    });
+    cx.update(|window, cx| {
+        window.resize(Size::new(px(1280.), px(800.)));
+        window.draw(cx).clear(cx);
+    });
+    let drawn = view.read_with(cx, |v, _| v.last_drawn_rows.get());
+    assert!(
+        drawn > 0 && drawn < 80,
+        "expected virtualized list to draw between 1 and 79 rows for 100k files, drew {drawn}"
+    );
+}
+
+#[gpui::test]
+fn keyboard_navigation_tabs_split_search_and_type_to_jump(cx: &mut TestAppContext) {
+    cx.update(bind_keys);
+    let entries = vec![
+        fake_entry("Alpha", Kind::Folder, 0, 10),
+        fake_entry("Beta", Kind::Folder, 0, 11),
+        fake_entry("notes.md", Kind::File, 200, 12),
+        fake_entry("zebra.txt", Kind::File, 500, 13),
+    ];
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let v = KoshWindow::new_synthetic(
+            PathBuf::from("/aiDevTest/nav"),
+            entries,
+            Settings::default(),
+            cx,
+        );
+        window.focus(&v.focus, cx);
+        v
+    });
+    cx.update(|window, cx| {
+        window.resize(Size::new(px(1280.), px(800.)));
+        window.draw(cx).clear(cx);
+    });
+
+    // Focus starts on root.
+    assert!(cx.update(|window, cx| window.focused(cx).is_some()));
+    assert_eq!(view.read_with(cx, |v, _| v.state.tabs.left.tabs.len()), 1);
+
+    let mod_key = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+
+    // Ctrl/Cmd+T adds a tab; Ctrl+Tab switches; Ctrl/Cmd+W closes.
+    cx.simulate_keystrokes(&format!("{mod_key}-t"));
+    assert_eq!(view.read_with(cx, |v, _| v.state.tabs.left.tabs.len()), 2);
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(view.read_with(cx, |v, _| v.state.tabs.left.active), 0);
+    cx.simulate_keystrokes(&format!("{mod_key}-w"));
+    assert_eq!(view.read_with(cx, |v, _| v.state.tabs.left.tabs.len()), 1);
+
+    // F3 opens dual pane; F6 toggles active pane; F3 closes dual pane.
+    cx.simulate_keystrokes("f3");
+    assert!(view.read_with(cx, |v, _| v.state.tabs.right.is_some() && v.state.tabs.right_focused));
+    cx.simulate_keystrokes("f6");
+    assert!(view.read_with(cx, |v, _| !v.state.tabs.right_focused));
+    cx.simulate_keystrokes("f3");
+    assert!(view.read_with(cx, |v, _| v.state.tabs.right.is_none()));
+
+    // Ctrl+2 switches to Column view, Ctrl+1 returns to List view.
+    cx.simulate_keystrokes(&format!("{mod_key}-2"));
+    assert_eq!(view.read_with(cx, |v, _| v.state.active_view()), ViewMode::Columns);
+    cx.simulate_keystrokes(&format!("{mod_key}-1"));
+    assert_eq!(view.read_with(cx, |v, _| v.state.active_view()), ViewMode::List);
+
+    // Down/Up move cursor; typing jumps to prefix.
+    cx.simulate_keystrokes("down");
+    assert_eq!(view.read_with(cx, |v, _| v.state.left_data.cursor), 1);
+    cx.simulate_keystrokes("up");
+    assert_eq!(view.read_with(cx, |v, _| v.state.left_data.cursor), 0);
+    view.update(cx, |v, _| {
+        let idx = v.state.type_jump_char('z');
+        assert_eq!(idx, Some(3));
+    });
+
+    // Polish #3: Ctrl+F -> ThisFolder, Ctrl+Shift+F -> Everywhere, Escape closes.
+    cx.simulate_keystrokes(&format!("{mod_key}-f"));
+    assert!(view.read_with(cx, |v, _| v.state.search_open && v.state.search_scope == SearchScope::ThisFolder));
+    cx.simulate_keystrokes(&format!("{mod_key}-shift-f"));
+    assert!(view.read_with(cx, |v, _| v.state.search_open && v.state.search_scope == SearchScope::Everywhere));
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |v, _| !v.state.search_open));
+
+    // Ctrl+L enters path editing, Escape exits.
+    cx.simulate_keystrokes(&format!("{mod_key}-l"));
+    assert!(view.read_with(cx, |v, _| v.state.path_editing));
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |v, _| !v.state.path_editing));
+
+    // Sort toggling works cleanly.
+    view.update(cx, |v, _| v.state.toggle_sort(SortBy::Size));
+    assert_eq!(view.read_with(cx, |v, _| v.state.settings.sort.by), SortBy::Size);
+    assert!(view.read_with(cx, |v, _| v.state.settings.sort.descending));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.state.left_data.rows[0].display_name.clone()),
+        "zebra.txt"
+    );
+}

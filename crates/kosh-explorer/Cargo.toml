@@ -1,0 +1,25 @@
+[package]
+name = "kosh-explorer"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Kosh Explorer: calm, ledger-styled fast file manager window on gpui"
+default-run = "kosh"
+
+[lib]
+name = "kosh_explorer"
+
+[[bin]]
+name = "kosh"
+path = "src/main.rs"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
+kosh-core = { path = "../kosh-core" }
+kosh-platform = { path = "../kosh-platform" }
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders", "test-support"] }

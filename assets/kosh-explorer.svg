@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Tile background gradient: rich deep-teal -->
+    <linearGradient id="tileGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#147d74"/>
+      <stop offset="100%" stop-color="#0b524c"/>
+    </linearGradient>
+
+    <!-- Subtle inner top bevel stroke -->
+    <linearGradient id="bevelGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="28%" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="65%" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#042421" stop-opacity="0.28"/>
+    </linearGradient>
+
+    <!-- Warm ivory left pane gradient -->
+    <linearGradient id="ivoryGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fbf9f5"/>
+      <stop offset="100%" stop-color="#efeae0"/>
+    </linearGradient>
+
+    <!-- Golden-amber spine rule gradient -->
+    <linearGradient id="spineGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f7c85c"/>
+      <stop offset="100%" stop-color="#e39f2c"/>
+    </linearGradient>
+
+    <!-- Rounded-square tile clip -->
+    <clipPath id="tileClip">
+      <rect x="50" y="50" width="412" height="412" rx="93"/>
+    </clipPath>
+
+    <!-- Unified folder silhouette (tab on left, body across full width) -->
+    <path id="folderShape" d="
+      M 132 138
+      H 184
+      C 196 138 204 143 211 153
+      L 218 163
+      C 223 170 229 172 238 172
+      H 380
+      A 28 28 0 0 1 408 200
+      V 346
+      A 28 28 0 0 1 380 374
+      H 132
+      A 28 28 0 0 1 104 346
+      V 166
+      A 28 28 0 0 1 132 138
+      Z
+    "/>
+
+    <clipPath id="folderClip">
+      <use href="#folderShape"/>
+    </clipPath>
+  </defs>
+
+  <!-- Main rounded-square tile -->
+  <g clip-path="url(#tileClip)">
+    <rect x="50" y="50" width="412" height="412" fill="url(#tileGrad)"/>
+
+    <!-- Grounding shadow strictly inside tile -->
+    <use href="#folderShape" fill="#042622" opacity="0.28" transform="translate(0,10)"/>
+
+    <!-- Unified folder clipped contents -->
+    <g clip-path="url(#folderClip)">
+      <!-- Right pane solid deep-pine base (fills entire folder behind left pane) -->
+      <rect x="104" y="138" width="304" height="236" fill="#083f3a"/>
+
+      <!-- Crisp warm-ivory inner border on right pane unifying the folder shell -->
+      <use href="#folderShape" fill="none" stroke="#efeae0" stroke-width="16" opacity="0.96"/>
+
+      <!-- Left pane warm ivory half (covers tab and left side up to spine) -->
+      <rect x="104" y="138" width="144" height="236" fill="url(#ivoryGrad)"/>
+
+      <!-- Descending bold pill size bars anchored to the golden spine -->
+      <!-- Top bar: warm ivory (longest) -->
+      <rect x="248" y="205" width="124" height="28" rx="14" fill="#f7f4ee"/>
+      <!-- Middle hero bar: luminous amber -->
+      <rect x="248" y="259" width="98" height="28" rx="14" fill="#f5be4f"/>
+      <!-- Bottom bar: soft mint (shortest) -->
+      <rect x="248" y="313" width="70" height="28" rx="14" fill="#7fe0d1"/>
+
+      <!-- Bold vertical golden-amber ledger spine rule -->
+      <rect x="236" y="172" width="24" height="202" fill="url(#spineGrad)"/>
+    </g>
+
+    <!-- Subtle inner top bevel and bottom edge for native macOS/Windows polish -->
+    <rect x="51.5" y="51.5" width="409" height="409" rx="91.5" fill="none" stroke="url(#bevelGrad)" stroke-width="3"/>
+  </g>
+
+  <!-- Crisp hairline outer rim so light/dark edges stay sharp -->
+  <rect x="50.5" y="50.5" width="411" height="411" rx="92.5" fill="none" stroke="#062e2a" stroke-opacity="0.18" stroke-width="1"/>
+</svg>
