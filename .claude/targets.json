@@ -1,0 +1,11 @@
+{
+  "app": "ks-explorer",
+  "targets": [
+    "macos",
+    "windows"
+  ],
+  "agents": [
+    "macos-desktop-agent",
+    "windows-desktop-agent"
+  ]
+}

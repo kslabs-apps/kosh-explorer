@@ -1,0 +1,14 @@
+{
+  "name": "Kosh Explorer",
+  "group": "desktop",
+  "icon": "box",
+  "platforms": [
+    "macos",
+    "windows"
+  ],
+  "stack": "Rust · gpui",
+  "tagline": {
+    "en": "Kosh Explorer (offline, privacy-first).",
+    "hi": "Kosh Explorer (ऑफ़लाइन और प्राइवेसी-प्रथम)।"
+  }
+}
