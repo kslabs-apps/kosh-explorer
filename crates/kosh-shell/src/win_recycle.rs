@@ -175,7 +175,7 @@ pub fn recycle_items(paths: &[String]) -> Response {
                 &IID_I_SHELL_ITEM,
                 &mut raw_item,
             );
-            if (ihr < 0 || raw_item.is_null()) && p.len() > 259 {
+            if ihr < 0 || raw_item.is_null() {
                 let ext = if p.starts_with(r"\\?\") {
                     p.clone()
                 } else if let Some(rest) = clean.strip_prefix(r"\\") {
