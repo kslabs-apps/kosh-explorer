@@ -60,6 +60,15 @@ unsafe extern "system" {
     ) -> HResult;
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetShortPathNameW(
+        lpsz_long_path: *const u16,
+        lpsz_short_path: *mut u16,
+        cch_buffer: u32,
+    ) -> u32;
+}
+
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn SHCreateItemFromParsingName(
@@ -153,14 +162,40 @@ pub fn recycle_items(paths: &[String]) -> Response {
 
         let mut queued = 0usize;
         for p in paths {
-            let wide: Vec<u16> = p.encode_utf16().chain(Some(0)).collect();
+            let clean = p
+                .strip_prefix(r"\\?\UNC\")
+                .map(|r| format!(r"\\{r}"))
+                .or_else(|| p.strip_prefix(r"\\?\").map(str::to_string))
+                .unwrap_or_else(|| p.clone());
             let mut raw_item: *mut c_void = ptr::null_mut();
-            let ihr = SHCreateItemFromParsingName(
+            let wide: Vec<u16> = clean.encode_utf16().chain(Some(0)).collect();
+            let mut ihr = SHCreateItemFromParsingName(
                 wide.as_ptr(),
                 ptr::null_mut(),
                 &IID_I_SHELL_ITEM,
                 &mut raw_item,
             );
+            if (ihr < 0 || raw_item.is_null()) && p.len() > 259 {
+                let ext = if p.starts_with(r"\\?\") {
+                    p.clone()
+                } else if let Some(rest) = clean.strip_prefix(r"\\") {
+                    format!(r"\\?\UNC\{rest}")
+                } else {
+                    format!(r"\\?\{clean}")
+                };
+                let ext_w: Vec<u16> = ext.encode_utf16().chain(Some(0)).collect();
+                let mut short_buf = vec![0u16; 32768];
+                let n = GetShortPathNameW(ext_w.as_ptr(), short_buf.as_mut_ptr(), short_buf.len() as u32);
+                if n > 0 && (n as usize) < short_buf.len() {
+                    short_buf.truncate(n as usize + 1);
+                    ihr = SHCreateItemFromParsingName(
+                        short_buf.as_ptr(),
+                        ptr::null_mut(),
+                        &IID_I_SHELL_ITEM,
+                        &mut raw_item,
+                    );
+                }
+            }
             if ihr < 0 || raw_item.is_null() {
                 return Response::Err("ITEM_NOT_FOUND");
             }

@@ -166,6 +166,9 @@ impl PaneViewData {
             *growing = false;
         }
         self.sizing_complete = true;
+        if self.sort.by == SortBy::Size && !self.rows.is_empty() {
+            sort_row_data(&mut self.rows, self.sort, &self.folder_sizes);
+        }
         self.recompute_totals();
     }
 
@@ -551,7 +554,7 @@ impl ExplorerState {
         self.settings.sort = order;
         for data in [&mut self.left_data, &mut self.right_data] {
             if !data.rows.is_empty() {
-                sort_row_data(&mut data.rows, order);
+                sort_row_data(&mut data.rows, order, &data.folder_sizes);
                 data.sort = order;
                 data.selected.clear();
                 data.cursor = 0;
@@ -675,7 +678,18 @@ impl ExplorerState {
     }
 }
 
-fn sort_row_data(rows: &mut [RowData], order: SortOrder) {
+fn sort_row_data(
+    rows: &mut [RowData],
+    order: SortOrder,
+    folder_sizes: &HashMap<OsString, (u64, bool)>,
+) {
+    let size_of = |r: &RowData| {
+        if r.kind == Kind::Folder {
+            folder_sizes.get(&r.os_name).map_or(0, |(bytes, _)| *bytes)
+        } else {
+            r.len
+        }
+    };
     rows.sort_unstable_by(|a, b| match order.by {
         SortBy::Name => {
             let fg = b.is_folder_like().cmp(&a.is_folder_like());
@@ -685,7 +699,7 @@ fn sort_row_data(rows: &mut [RowData], order: SortOrder) {
             })
         }
         SortBy::Size => {
-            let ord = a.len.cmp(&b.len);
+            let ord = size_of(a).cmp(&size_of(b));
             let ord = if order.descending { ord.reverse() } else { ord };
             ord.then_with(|| names::order_key(&a.os_name).cmp(&names::order_key(&b.os_name)))
         }

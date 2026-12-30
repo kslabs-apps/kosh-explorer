@@ -4,6 +4,7 @@
 //! 32 KB argv limit and keeping file paths out of process lists / Event Viewer).
 //! Launched strictly by sibling path next to `kosh.exe`, never via `PATH`.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
 mod protocol;

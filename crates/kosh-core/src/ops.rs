@@ -730,15 +730,35 @@ fn merge_folder(
     }
     let target_dir = match ctx.fs.meta(target) {
         Ok(m) if m.kind == Kind::Folder => target.to_path_buf(),
-        Ok(_) => {
-            // File exists with same name as folder: ask conflict (keep both or skip).
-            let alt = find_free_name(ctx.fs, dest_parent, target.file_name().unwrap_or_default(), true, ctx.windows_rules);
-            if let Err(e) = ctx.fs.create_folder(&alt) {
-                ctx.skip(src, map_io_reason(&e));
+        Ok(dst_meta) => match resolve_conflict(ctx, src, target, &dst_meta) {
+            ConflictChoice::Skip => {
+                ctx.skip(src, SkipReason::UserSkipped);
                 return;
             }
-            alt
-        }
+            ConflictChoice::Cancel => {
+                ctx.report.cancelled = true;
+                return;
+            }
+            ConflictChoice::KeepBoth => {
+                let alt = find_free_name(
+                    ctx.fs,
+                    dest_parent,
+                    target.file_name().unwrap_or_default(),
+                    true,
+                    ctx.windows_rules,
+                );
+                if let Err(e) = ctx.fs.create_folder(&alt) {
+                    ctx.skip(src, map_io_reason(&e));
+                    return;
+                }
+                alt
+            }
+            ConflictChoice::Replace => {
+                // Never silently delete a file when a folder shares its name.
+                ctx.skip(src, SkipReason::Io(io::ErrorKind::AlreadyExists));
+                return;
+            }
+        },
         Err(_) => {
             if let Err(e) = ctx.fs.create_folder(target) {
                 ctx.skip(src, map_io_reason(&e));

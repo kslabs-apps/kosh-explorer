@@ -603,6 +603,7 @@ fn mac_trash_item(path: &Path) -> io::Result<Option<PathBuf>> {
 #[cfg(target_os = "macos")]
 struct MacStatFs {
     free: u64,
+    total: u64,
     fstype: String,
 }
 
@@ -645,11 +646,51 @@ fn mac_statfs(path: &Path) -> io::Result<MacStatFs> {
     // SAFETY: statfs returned 0.
     let sf = unsafe { sf.assume_init() };
     let free = sf.f_bavail.saturating_mul(u64::from(sf.f_bsize));
+    let total = sf.f_blocks.saturating_mul(u64::from(sf.f_bsize));
     let fstype: String = sf
         .f_fstypename
         .iter()
         .take_while(|&&ch| ch != 0)
         .map(|&ch| ch as u8 as char)
         .collect();
-    Ok(MacStatFs { free, fstype })
+    Ok(MacStatFs { free, total, fstype })
+}
+
+pub fn list_drives() -> Vec<crate::DriveInfo> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut out = Vec::new();
+        if let Ok(entries) = fs::read_dir("/Volumes") {
+            for (idx, ent) in entries.flatten().enumerate() {
+                let p = ent.path();
+                let name = ent.file_name().to_string_lossy().into_owned();
+                let (free, total) = mac_statfs(&p).map_or((0, 0), |s| (s.free, s.total));
+                let removable = fs::symlink_metadata(&p)
+                    .map(|m| m.dev())
+                    .ok()
+                    .zip(fs::symlink_metadata("/").map(|m| m.dev()).ok())
+                    .is_some_and(|(d, root)| d != root);
+                out.push(crate::DriveInfo {
+                    id: idx as u64 + 1,
+                    label: name,
+                    mount: p,
+                    total_bytes: total,
+                    free_bytes: free,
+                    removable,
+                });
+            }
+        }
+        out
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        vec![crate::DriveInfo {
+            id: 1,
+            label: "/".into(),
+            mount: PathBuf::from("/"),
+            total_bytes: 0,
+            free_bytes: 0,
+            removable: false,
+        }]
+    }
 }

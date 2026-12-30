@@ -17,11 +17,22 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub use unix::{RealFs, is_macos_nocache_supported};
+pub use unix::{RealFs, is_macos_nocache_supported, list_drives};
 #[cfg(target_os = "macos")]
 pub use unix::trash_item_returning_path;
 #[cfg(windows)]
-pub use windows::RealFs;
+pub use windows::{RealFs, list_drives};
+
+/// Real mounted drive metadata reported by the OS (no guessed totals).
+#[derive(Debug, Clone)]
+pub struct DriveInfo {
+    pub id: u64,
+    pub label: String,
+    pub mount: PathBuf,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub removable: bool,
+}
 
 /// Helper verifying `path` is safe for automated tests (refuses anything outside `aiDevTest`).
 pub fn assert_ai_dev_test_path(path: &Path) -> io::Result<()> {

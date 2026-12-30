@@ -20,6 +20,7 @@ use std::io::{self, Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -56,7 +57,9 @@ const INVALID_HANDLE_VALUE: isize = -1;
 
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_NO_MORE_FILES: u32 = 18;
+const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const RECYCLE_TIMEOUT_SECS: u64 = 60;
 
@@ -139,6 +142,7 @@ unsafe extern "system" {
         fs_name_size: u32,
     ) -> i32;
     fn GetDriveTypeW(root_path_name: *const u16) -> u32;
+    fn GetLogicalDrives() -> u32;
     fn GetLastError() -> u32;
 }
 
@@ -677,9 +681,16 @@ impl Fs for RealFs {
     }
 
     fn remove_link(&self, path: &Path, reparse: ReparseKind) -> io::Result<()> {
-        if reparse == ReparseKind::Junction {
+        let is_dir_link = match reparse {
+            ReparseKind::Junction => true,
+            ReparseKind::Symlink => fs::symlink_metadata(ext(path))
+                .map(|m| m.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0)
+                .unwrap_or(false),
+            _ => false,
+        };
+        if is_dir_link {
             let w = wide_null(path);
-            // SAFETY: w is NUL-terminated UTF-16; RemoveDirectoryW removes ONLY the junction, never target.
+            // SAFETY: w is NUL-terminated UTF-16; RemoveDirectoryW removes ONLY the link, never its target.
             let ok = unsafe { RemoveDirectoryW(w.as_ptr()) };
             if ok == 0 {
                 return Err(last_err());
@@ -714,13 +725,10 @@ impl Fs for RealFs {
             io::Error::new(io::ErrorKind::NotFound, "kosh-shell.exe not found")
         })?;
         // Pass path strictly over stdin pipe (NEVER argv!).
-        let clean = names::strip_windows_extended(&path.to_string_lossy());
-        let arg_path = if clean.len() <= 259 {
-            clean
-        } else {
-            names::windows_extended_path(&clean)
-        };
+        // Pass clean path first; kosh-shell falls back to GetShortPathNameW for >259-char paths.
+        let arg_path = names::strip_windows_extended(&path.to_string_lossy());
         let mut child = Command::new(helper)
+            .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -760,4 +768,60 @@ impl Fs for RealFs {
             ))
         }
     }
+}
+
+pub fn list_drives() -> Vec<crate::DriveInfo> {
+    let mask = unsafe { GetLogicalDrives() };
+    let mut out = Vec::new();
+    for i in 0..26u8 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let letter = (b'A' + i) as char;
+        let root = format!("{letter}:\\");
+        let w = wide_null(Path::new(&root));
+        let dtype = unsafe { GetDriveTypeW(w.as_ptr()) };
+        let mut free_avail = 0u64;
+        let mut total_bytes = 0u64;
+        let mut total_free = 0u64;
+        let got_space = unsafe {
+            GetDiskFreeSpaceExW(
+                w.as_ptr(),
+                &mut free_avail,
+                &mut total_bytes,
+                &mut total_free,
+            )
+        } != 0;
+        let mut label_buf = [0u16; 261];
+        let mut serial = 0u32;
+        let mut max_comp = 0u32;
+        let mut fs_flags = 0u32;
+        let ok = unsafe {
+            GetVolumeInformationW(
+                w.as_ptr(),
+                label_buf.as_mut_ptr(),
+                label_buf.len() as u32,
+                &mut serial,
+                &mut max_comp,
+                &mut fs_flags,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let label = if ok != 0 {
+            let n = wide_to_os(&label_buf).to_string_lossy().into_owned();
+            if n.is_empty() { root.clone() } else { format!("{n} ({letter}:)") }
+        } else {
+            root.clone()
+        };
+        out.push(crate::DriveInfo {
+            id: if serial != 0 { u64::from(serial) } else { u64::from(i) + 1 },
+            label,
+            mount: PathBuf::from(root),
+            total_bytes: if got_space { total_bytes } else { 0 },
+            free_bytes: if got_space { free_avail } else { 0 },
+            removable: dtype == DRIVE_REMOVABLE,
+        });
+    }
+    out
 }

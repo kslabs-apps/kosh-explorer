@@ -2005,7 +2005,7 @@ impl KoshWindow {
         let n_ren = name.clone();
         let p_del = path.clone();
 
-        let mut panel = div()
+        let panel = div()
             .id("context-menu")
             .role(Role::Menu)
             .aria_label(name)
@@ -2133,38 +2133,7 @@ impl KoshWindow {
                 },
             )));
 
-        if !ks_items.is_empty() {
-            panel = panel.child(div().my_1().h(px(1.)).bg(c.hairline));
-            for (i, k) in ks_items.into_iter().enumerate() {
-                let lbl = t(l, k);
-                panel = panel.child(
-                    div()
-                        .id(ElementId::Name(format!("ctx-ks-{i}").into()))
-                        .role(Role::MenuItem)
-                        .aria_label(lbl)
-                        .h(px(30.))
-                        .px_3()
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(c.raised))
-                        .child(lbl)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.context_menu = None;
-                            cx.notify();
-                        })),
-                );
-            }
-        }
-        panel = panel.child(div().my_1().h(px(1.)).bg(c.hairline)).child(
-            item("ctx-more-sys", t(l, UiKey::MoreFromSystem)).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.state.context_menu = None;
-                    cx.notify();
-                },
-            )),
-        );
+        let _ = ks_items;
         Some(panel.into_any_element())
     }
 
@@ -2696,52 +2665,33 @@ fn count_folder_bytes(root: &Path, cancel: &AtomicBool) -> u64 {
 }
 
 fn list_drives() -> Vec<DriveEntry> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut out = Vec::new();
-        if let Ok(entries) = std::fs::read_dir("/Volumes") {
-            for (idx, ent) in entries.flatten().enumerate() {
-                let p = ent.path();
-                let name = ent.file_name().to_string_lossy().into_owned();
-                let free = RealFs.volume(&p).map_or(0, |v| v.free);
-                out.push(DriveEntry {
-                    id: idx as u64 + 1,
-                    label: name,
-                    mount: Some(p),
-                    total_bytes: free.saturating_mul(2),
-                    free_bytes: free,
-                    removable: idx > 0,
-                    connected: true,
-                });
-            }
-        }
-        out
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let root = if cfg!(windows) { r"C:\" } else { "/" };
-        let p = PathBuf::from(root);
-        let free = RealFs.volume(&p).map_or(0, |v| v.free);
-        vec![DriveEntry {
-            id: 1,
-            label: root.into(),
-            mount: Some(p),
-            total_bytes: free.saturating_mul(2),
-            free_bytes: free,
-            removable: false,
+    kosh_platform::list_drives()
+        .into_iter()
+        .map(|d| DriveEntry {
+            id: d.id,
+            label: d.label,
+            mount: Some(d.mount),
+            total_bytes: d.total_bytes,
+            free_bytes: d.free_bytes,
+            removable: d.removable,
             connected: true,
-        }]
-    }
+        })
+        .collect()
 }
 
 fn open_with_os(path: &Path) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("/usr/bin/open").arg(path).spawn();
     #[cfg(windows)]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", ""])
-        .arg(path)
-        .spawn();
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["/C", "start", ""])
+            .arg(path)
+            .spawn();
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
 }
