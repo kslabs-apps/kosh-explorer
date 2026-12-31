@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to Kosh Explorer will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-31
+
+### Added
+- **GPUI ledger window (`kosh-explorer`):** dual-pane view (`F3`/`F5`/`F6`), tabs (`Cmd/Ctrl+T`, `Cmd/Ctrl+W`, `Ctrl+Tab`), List and Column views, virtualized rows tested for 100k items, custom vector icons, Light/Dark themes, and full EN/HI UI strings with Devanagari-safe line heights.
+- **Safety-first file engine (`kosh-core`):** `#![forbid(unsafe_code)]` engine honoring all F1–F18 rules, atomic temp writes, SHA-256 cross-drive verification via `ks-utility`, bidi display safety, conflict/read-only/permanent-delete modals defaulting to the safe button, and a fixed-code-only failure journal (zero paths/names, 15-day / 5 MB cap).
+- **Platform layer (`kosh-platform`) and Windows helper (`kosh-shell`):** macOS APFS `clonefile(2)` (`CLONE_NOFOLLOW`) zero-copy fast path with `EPERM`/`EXDEV`/`EINVAL`/`ENOTSUP`/`ENOSYS` streaming fallback, `F_NOCACHE`, `SF_DATALESS`, `(dev, ino)` identity, Trash helper, Windows extended `\\?\` paths and hidden-console Recycle Bin helper.
+- **Indexed search and `O(1)` folder sizes:** `FileIndexFinder` backed by `ks-file-index` (`ks-core` v0.42.0) for `<5 ms` global search and instant folder size bars, with safe `WalkFinder` fallback and growing `~size…` / `+` footer totals.
+- **Quick-open, `Space` quick preview, batch rename, and handoffs:** `Cmd/Ctrl+P` palette, zero-subprocess preview pane (text up to 64 KB, images with dimensions, top 20 `.zip` entries, pure-Rust media metadata), atomic two-phase batch rename with in-memory undo, and installed-only KS-Suite context menu handoffs (Karya Code, Agni Forge, JaiPlayer, Potli Zip, terminal).
+- **Documentation and CI:** bilingual `README.md` / `README.hi.md`, `CHANGELOG.md`, flat dot-key `lang/{en,hi}.json` catalogs, and `.github/workflows/ci.yml` with SHA-pinned actions and required `ci-pass` gate.
+
+### Fixed
+- Real-FS safety, metadata, Trash/Recycle Bin, directory symlink, folder-size sort, and drive-size accuracy fixes across macOS and Windows.
+- Windows helper console flash suppression, `GetShortPathNameW` fallback on `SHCreateItemFromParsingName` failure, write-access open before `sync_all` in Windows tests, and `cfg(unix)` gating for Unix permission tests.
+- Restored `codegen-units = 16` in release profile and added `EINVAL`/`EPERM` fallback for `clonefile(2)`.
+- Corrected Hindi `diskFull` wording and aligned Hindi labels with everyday KS-Suite wording.
+
+### Changed
+- Bumped `ks-utility` and `ks-file-index` workspace dependencies to `ks-core` `v0.42.0`.

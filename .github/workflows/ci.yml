@@ -1,0 +1,101 @@
+# CI on every pull request and every push to main (Windows), plus macOS on manual dispatch
+# (matching KS-Suite D62: no push waits for a hosted Mac runner; Mac tests run locally via
+# quiet-build.sh). Runner images are named versions; actions are pinned to a full 40-char commit SHA.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["specs/**", "**/*.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && '-manual' || '' }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-15", "windows-2025"]' || '["windows-2025"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Workspace tests
+        run: cargo test --locked --workspace
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  ci-pass:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    if: always()
+    needs: [test]
+    env:
+      NEEDS_TEST: ${{ needs.test.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+      - name: Language catalogs and changelog check
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const en = JSON.parse(fs.readFileSync("lang/en.json", "utf8"));
+            const hi = JSON.parse(fs.readFileSync("lang/hi.json", "utf8"));
+            const checkFlat = (name, obj) => {
+              for (const [k, v] of Object.entries(obj)) {
+                if (typeof v !== "string" || !v.trim()) throw new Error(`${name}: key "${k}" must be a non-empty string`);
+              }
+            };
+            checkFlat("en.json", en);
+            checkFlat("hi.json", hi);
+            const enKeys = Object.keys(en).sort();
+            const hiKeys = Object.keys(hi).sort();
+            if (JSON.stringify(enKeys) !== JSON.stringify(hiKeys)) {
+              const missingHi = enKeys.filter((k) => !(k in hi));
+              const missingEn = hiKeys.filter((k) => !(k in en));
+              throw new Error(`lang parity mismatch: missing in hi=${missingHi.join(",")}; missing in en=${missingEn.join(",")}`);
+            }
+            for (const file of ["lang/hi.json", "README.hi.md"]) {
+              if (fs.readFileSync(file, "utf8").includes("\u0905\u0928\u0941\u092e\u0924\u093f")) {
+                throw new Error(`${file}: forbidden Hindi term found (use इजाज़त instead)`);
+              }
+            }
+            const cl = fs.readFileSync("CHANGELOG.md", "utf8");
+            if (!/^## \[Unreleased\]$/m.test(cl)) throw new Error("CHANGELOG.md missing ## [Unreleased]");
+            if (!/^## \[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2}$/m.test(cl)) throw new Error("CHANGELOG.md missing dated ## [X.Y.Z] - YYYY-MM-DD section");
+          '
+      - name: Verify test job passed
+        shell: bash
+        run: |
+          # ci-pass script: begin
+          case "$NEEDS_TEST" in
+            success)
+              echo "ci-pass succeeded: needs.test.result=$NEEDS_TEST"
+              ;;
+            *)
+              echo "ci-pass failed: needs.test.result=$NEEDS_TEST" >&2
+              exit 1
+              ;;
+          esac
+          # ci-pass script: end
