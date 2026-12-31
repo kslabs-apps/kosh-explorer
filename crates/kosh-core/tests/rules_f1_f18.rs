@@ -610,7 +610,11 @@ impl Fs for RealTestFs {
     }
     fn finish(&self, path: &Path, _like: &Meta) -> io::Result<()> {
         Self::guard(path)?;
-        fs::File::open(path)?.sync_all()
+        #[cfg(windows)]
+        let f = fs::OpenOptions::new().write(true).open(path)?;
+        #[cfg(not(windows))]
+        let f = fs::File::open(path)?;
+        f.sync_all()
     }
     fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
         Self::guard(from)?;
