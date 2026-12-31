@@ -523,9 +523,11 @@ fn real_fs_apfs_clonefile_same_volume_and_fallback() {
     assert!(!fs_impl.clone_file(&link, &link_out).unwrap());
     assert!(!link_out.exists());
 
-    // 4. Fallback errno classification for ENOTSUP (45), EXDEV (18), ENOSYS (78) vs EACCES (13).
-    assert!(kosh_platform::is_clone_fallback_errno(45));
+    // 4. Fallback errno classification for EPERM (1), EXDEV (18), EINVAL (22), ENOTSUP (45), ENOSYS (78) vs EACCES (13).
+    assert!(kosh_platform::is_clone_fallback_errno(1));
     assert!(kosh_platform::is_clone_fallback_errno(18));
+    assert!(kosh_platform::is_clone_fallback_errno(22));
+    assert!(kosh_platform::is_clone_fallback_errno(45));
     assert!(kosh_platform::is_clone_fallback_errno(78));
     assert!(!kosh_platform::is_clone_fallback_errno(13));
 

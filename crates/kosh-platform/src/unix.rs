@@ -34,7 +34,11 @@ const XATTR_NOFOLLOW: i32 = 0x0001;
 #[cfg(target_os = "macos")]
 const CLONE_NOFOLLOW: u32 = 0x0001;
 #[cfg(target_os = "macos")]
+const ERRNO_EPERM: i32 = 1;
+#[cfg(target_os = "macos")]
 const ERRNO_EXDEV: i32 = 18;
+#[cfg(target_os = "macos")]
+const ERRNO_EINVAL: i32 = 22;
 #[cfg(target_os = "macos")]
 const ERRNO_ENOTSUP: i32 = 45;
 #[cfg(target_os = "macos")]
@@ -81,7 +85,7 @@ unsafe extern "C" {
 pub fn is_clone_fallback_errno(errno: i32) -> bool {
     #[cfg(target_os = "macos")]
     {
-        matches!(errno, ERRNO_ENOTSUP | ERRNO_EXDEV | ERRNO_ENOSYS)
+        matches!(errno, ERRNO_EPERM | ERRNO_EXDEV | ERRNO_EINVAL | ERRNO_ENOTSUP | ERRNO_ENOSYS)
     }
     #[cfg(not(target_os = "macos"))]
     {
