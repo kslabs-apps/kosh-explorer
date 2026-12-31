@@ -11,7 +11,7 @@ use kosh_core::drives::WatchRegistry;
 use kosh_core::fsys::{Bin, Entry, FileId, Fs, Kind, Meta, MetadataKind, ReparseKind, Tick, UnreadableEntry, Volume};
 use kosh_core::names;
 use kosh_core::ops::{self, Answer, Job, Question, ReadOnlyAction, SkipReason};
-use kosh_core::sha256::Sha256;
+use ks_utility::sha256::Sha256;
 use mock_fs::MockFs;
 
 fn vol(id: u64, free: u64) -> Volume {
@@ -589,7 +589,7 @@ impl Fs for RealTestFs {
             }
         }
         dst.sync_all()?;
-        Ok(hasher.finalize())
+        Ok(hasher.finish())
     }
     fn sync_and_hash_uncached(&self, path: &Path, _tick: Tick) -> io::Result<[u8; 32]> {
         Self::guard(path)?;
@@ -603,7 +603,7 @@ impl Fs for RealTestFs {
             }
             hasher.update(&buf[..n]);
         }
-        Ok(hasher.finalize())
+        Ok(hasher.finish())
     }
     fn copy_link(&self, _from: &Path, _to: &Path) -> io::Result<()> {
         Err(io::Error::from(io::ErrorKind::Unsupported))

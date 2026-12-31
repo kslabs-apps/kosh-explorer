@@ -18,7 +18,7 @@ use std::time::UNIX_EPOCH;
 use kosh_core::fsys::{
     Bin, Entry, FileId, Fs, Kind, Meta, MetadataKind, ReparseKind, Tick, UnreadableEntry, Volume,
 };
-use kosh_core::sha256::Sha256;
+use ks_utility::sha256::Sha256;
 
 #[cfg(target_os = "macos")]
 const SF_DATALESS: u32 = 0x4000_0000;
@@ -238,7 +238,7 @@ impl Fs for RealFs {
             }
         }
         dst.sync_all()?;
-        Ok(hasher.finalize())
+        Ok(hasher.finish())
     }
 
     fn copy_metadata(&self, from: &Path, to: &Path) -> Vec<MetadataKind> {

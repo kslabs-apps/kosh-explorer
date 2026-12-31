@@ -29,7 +29,7 @@ use kosh_core::fsys::{
     Bin, Entry, FileId, Fs, Kind, Meta, MetadataKind, ReparseKind, Tick, UnreadableEntry, Volume,
 };
 use kosh_core::names;
-use kosh_core::sha256::Sha256;
+use ks_utility::sha256::Sha256;
 
 const FILE_ATTRIBUTE_READONLY: u32 = 0x0000_0001;
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
@@ -539,7 +539,7 @@ impl Fs for RealFs {
             }
         }
         dst.sync_all()?;
-        Ok(hasher.finalize())
+        Ok(hasher.finish())
     }
 
     fn copy_metadata(&self, from: &Path, to: &Path) -> Vec<MetadataKind> {
@@ -602,7 +602,7 @@ impl Fs for RealFs {
                 break;
             }
         }
-        Ok(hasher.finalize())
+        Ok(hasher.finish())
     }
 
     fn copy_link(&self, from: &Path, to: &Path) -> io::Result<()> {

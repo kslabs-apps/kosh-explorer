@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use kosh_core::fsys::{Bin, Entry, FileId, Fs, Kind, Meta, ReparseKind, Tick, Volume};
-use kosh_core::sha256::Sha256;
+use ks_utility::sha256::Sha256;
 
 #[derive(Clone, Debug)]
 pub struct Node {
@@ -324,7 +324,7 @@ impl Fs for MockFs {
                 return Err(io::Error::from(io::ErrorKind::Interrupted));
             }
         }
-        let digest = hasher.finalize();
+        let digest = hasher.finish();
 
         if let Some((ref mut_p, ref new_data)) = s.mutate_source_during_copy.clone()
             && mut_p == &from_key
@@ -362,7 +362,9 @@ impl Fs for MockFs {
         s.uncached_hash_calls += 1;
         let key = Self::lookup_ci(&s, path).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         let data = &s.nodes[&key].data;
-        let mut digest = Sha256::digest(data);
+        let mut hasher = Sha256::new();
+        hasher.update(data);
+        let mut digest = hasher.finish();
         if s.corrupt_uncached_read {
             digest[0] ^= 0xFF;
         }

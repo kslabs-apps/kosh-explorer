@@ -8,3 +8,5 @@ description = "Kosh Explorer platform layer: fast listing, F_NOCACHE/FILE_FLAG_N
 
 [dependencies]
 kosh-core = { path = "../kosh-core" }
+ks-file-index.workspace = true
+ks-utility.workspace = true

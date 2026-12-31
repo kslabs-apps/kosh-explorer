@@ -10,7 +10,6 @@ pub mod names;
 pub mod ops;
 pub mod search;
 pub mod settings;
-pub mod sha256;
 pub mod sort;
 pub mod tabs;
 pub mod text;

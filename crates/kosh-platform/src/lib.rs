@@ -9,7 +9,7 @@ use kosh_core::fsys::{Bin, Entry, Fs, Meta, ReparseKind, Volume};
 #[cfg(unix)]
 use kosh_core::fsys::Tick;
 #[cfg(unix)]
-use kosh_core::sha256::Sha256;
+use ks_utility::sha256::Sha256;
 
 #[cfg(unix)]
 mod unix;
@@ -63,7 +63,7 @@ pub(crate) fn stream_hash_reader(
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }
     }
-    Ok(hasher.finalize())
+    Ok(hasher.finish())
 }
 
 /// Re-exports core trait types for callers.

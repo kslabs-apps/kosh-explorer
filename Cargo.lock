@@ -2644,6 +2644,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 name = "kosh-core"
 version = "0.0.0"
 dependencies = [
+ "ks-utility",
  "unicode-segmentation",
 ]
 
@@ -2662,11 +2663,26 @@ name = "kosh-platform"
 version = "0.0.0"
 dependencies = [
  "kosh-core",
+ "ks-file-index",
+ "ks-utility",
 ]
 
 [[package]]
 name = "kosh-shell"
 version = "0.0.0"
+
+[[package]]
+name = "ks-file-index"
+version = "0.0.0"
+source = "git+https://github.com/kslabs-apps/ks-core?tag=v0.41.1#cce37b1476ac1df9e73cc4543b66f4ec3cbe2f69"
+dependencies = [
+ "ks-utility",
+]
+
+[[package]]
+name = "ks-utility"
+version = "0.0.0"
+source = "git+https://github.com/kslabs-apps/ks-core?tag=v0.41.1#cce37b1476ac1df9e73cc4543b66f4ec3cbe2f69"
 
 [[package]]
 name = "kurbo"

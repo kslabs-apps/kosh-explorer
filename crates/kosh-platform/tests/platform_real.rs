@@ -141,7 +141,9 @@ fn real_fs_f1_f2_mtime_mode_readonly_and_nocache() {
     #[cfg(target_os = "macos")]
     assert!(kosh_platform::is_macos_nocache_supported());
     let h1 = fs_impl.sync_and_hash_uncached(&dst_dir.join("frozen.bin"), &mut |_| true).unwrap();
-    let h2 = kosh_core::sha256::Sha256::digest(&payload);
+    let mut hasher = ks_utility::sha256::Sha256::new();
+    hasher.update(&payload);
+    let h2 = hasher.finish();
     assert_eq!(h1, h2);
 
     // Direct finish() on a writable file returns error if path is missing and preserves mtime when present.

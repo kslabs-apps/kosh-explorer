@@ -8,6 +8,10 @@ edition = "2024"
 authors = ["Kumar Sumit"]
 license = "MIT"
 
+[workspace.dependencies]
+ks-utility = { git = "https://github.com/kslabs-apps/ks-core", tag = "v0.41.1", default-features = false }
+ks-file-index = { git = "https://github.com/kslabs-apps/ks-core", tag = "v0.41.1" }
+
 [profile.release]
 opt-level = 3
 lto = "thin"
