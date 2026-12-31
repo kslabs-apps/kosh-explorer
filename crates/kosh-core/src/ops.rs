@@ -983,53 +983,87 @@ fn copy_or_move_file(
 
     // F1: short fixed temp name `.kosh-part-<16hex>.tmp` in target directory.
     let tmp = dest_dir.join(temp_part_name(next_nonce()));
-    let mut last_done = 0u64;
-    let src_hash = {
-        let cancel = ctx.cancel;
-        let info = &mut ctx.info;
-        let progress = &mut *ctx.progress;
-        let report_cancelled = &mut ctx.report.cancelled;
-        let mut tick = |done: u64| -> bool {
-            let delta = done.saturating_sub(last_done);
-            last_done = done;
-            if cancel.load(Ordering::Relaxed) {
-                *report_cancelled = true;
-                return false;
+    let mut cloned = false;
+    let mut src_hash = [0u8; 32];
+
+    if !is_move && dst_vol.clones {
+        match ctx.fs.clone_file(src, &tmp) {
+            Ok(true) => {
+                cloned = true;
+                if !ctx.tick(src_meta.len) {
+                    let _ = ctx.fs.remove_file(&tmp);
+                    return;
+                }
             }
-            info.bytes_done = info.bytes_done.saturating_add(delta);
-            if !progress(info) {
-                cancel.store(true, Ordering::Relaxed);
-                *report_cancelled = true;
-                return false;
-            }
-            true
-        };
-        ctx.fs.copy_file_hashed(src, &tmp, &mut tick)
-    };
-    let src_hash = match src_hash {
-        Ok(h) => h,
-        Err(e) => {
-            // F1/F3/F10: Always remove temp file on error or cancel!
-            let _ = ctx.fs.remove_file(&tmp);
-            if e.kind() == io::ErrorKind::Interrupted || ctx.is_cancelled() {
-                ctx.report.cancelled = true;
+            Ok(false) => {}
+            Err(e) => {
+                let _ = ctx.fs.remove_file(&tmp);
+                if is_disk_full(&e) {
+                    let free = ctx.fs.volume(dest_dir).map_or(0, |v| v.free);
+                    let missing = src_meta.len.saturating_sub(free);
+                    ctx.report.space_missing = Some(missing);
+                    ctx.skip(src, SkipReason::DiskFull { missing_bytes: missing });
+                    return;
+                }
+                let reason = map_io_reason(&e);
+                if matches!(reason, SkipReason::DriveRemoved) {
+                    ctx.report.drive_lost = true;
+                }
+                ctx.skip(src, reason);
                 return;
             }
-            if is_disk_full(&e) {
-                let free = ctx.fs.volume(dest_dir).map_or(0, |v| v.free);
-                let missing = src_meta.len.saturating_sub(free);
-                ctx.report.space_missing = Some(missing);
-                ctx.skip(src, SkipReason::DiskFull { missing_bytes: missing });
-                return;
-            }
-            let reason = map_io_reason(&e);
-            if matches!(reason, SkipReason::DriveRemoved) {
-                ctx.report.drive_lost = true;
-            }
-            ctx.skip(src, reason);
-            return;
         }
-    };
+    }
+
+    if !cloned {
+        let mut last_done = 0u64;
+        let streamed_hash = {
+            let cancel = ctx.cancel;
+            let info = &mut ctx.info;
+            let progress = &mut *ctx.progress;
+            let report_cancelled = &mut ctx.report.cancelled;
+            let mut tick = |done: u64| -> bool {
+                let delta = done.saturating_sub(last_done);
+                last_done = done;
+                if cancel.load(Ordering::Relaxed) {
+                    *report_cancelled = true;
+                    return false;
+                }
+                info.bytes_done = info.bytes_done.saturating_add(delta);
+                if !progress(info) {
+                    cancel.store(true, Ordering::Relaxed);
+                    *report_cancelled = true;
+                    return false;
+                }
+                true
+            };
+            ctx.fs.copy_file_hashed(src, &tmp, &mut tick)
+        };
+        src_hash = match streamed_hash {
+            Ok(h) => h,
+            Err(e) => {
+                // F1/F3/F10: Always remove temp file on error or cancel!
+                let _ = ctx.fs.remove_file(&tmp);
+                if e.kind() == io::ErrorKind::Interrupted || ctx.is_cancelled() {
+                    ctx.report.cancelled = true;
+                    return;
+                }
+                if is_disk_full(&e) {
+                    let free = ctx.fs.volume(dest_dir).map_or(0, |v| v.free);
+                    let missing = src_meta.len.saturating_sub(free);
+                    ctx.report.space_missing = Some(missing);
+                    ctx.skip(src, SkipReason::DiskFull { missing_bytes: missing });
+                    return;
+                }
+                let reason = map_io_reason(&e);
+                if matches!(reason, SkipReason::DriveRemoved) {
+                    ctx.report.drive_lost = true;
+                }
+                ctx.skip(src, reason);
+                return;
+            }
+        };
+    }
 
     // F1: Compare length before finishing.
     let tmp_meta = match ctx.fs.meta(&tmp) {
@@ -1047,7 +1081,12 @@ fn copy_or_move_file(
     }
 
     // Copy extra metadata (xattrs/tags/quarantine, Zone.Identifier ADS) while `tmp` is still writable.
-    let meta_warns = ctx.fs.copy_metadata(src, &tmp);
+    // APFS `clonefile(2)` already preserves xattrs and flags.
+    let meta_warns = if cloned {
+        Vec::new()
+    } else {
+        ctx.fs.copy_metadata(src, &tmp)
+    };
 
     // F2: Cross-volume move verification: uncached target-only SHA-256 re-read + source unchanged check.
     // Runs BEFORE `finish()` marks `tmp` read-only so Windows `FlushFileBuffers` always has write access!
@@ -1094,6 +1133,11 @@ fn copy_or_move_file(
     }
 
     // F1 / F8: Sync temp file and apply source mtime + mode + read-only mark (F14) BEFORE rename.
+    // A zero-copy clone of a read-only file inherits its read-only mode, so briefly clear it
+    // before `finish()` opens the file writable to sync and restore exact mode/mtime.
+    if cloned && src_meta.readonly {
+        let _ = ctx.fs.set_readonly(&tmp, false);
+    }
     if let Err(e) = ctx.fs.finish(&tmp, src_meta) {
         let _ = ctx.fs.remove_file(&tmp);
         let reason = map_io_reason(&e);

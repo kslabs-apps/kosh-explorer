@@ -154,6 +154,12 @@ pub trait Fs: Send + Sync {
     /// The volume of an existing folder or file.
     fn volume(&self, path: &Path) -> io::Result<Volume>;
     fn create_folder(&self, path: &Path) -> io::Result<()>;
+    /// Attempts a zero-copy same-volume clone (`clonefile(2)` on macOS APFS) to `to`, which MUST
+    /// NOT exist. Returns `Ok(true)` if cloned, `Ok(false)` when unsupported or cross-volume
+    /// (caller falls back to [`Fs::copy_file_hashed`]), or `Err` on hard I/O errors.
+    fn clone_file(&self, _from: &Path, _to: &Path) -> io::Result<bool> {
+        Ok(false)
+    }
     /// Copies the whole file to `to` (which MUST NOT exist — `create_new(true)`), streaming SHA-256
     /// of the source bytes during the copy (F1, F2). Returns the SHA-256 digest of the source bytes.
     /// A stop is `Interrupted`. What was written until an error may stay under `to`: the caller removes it.

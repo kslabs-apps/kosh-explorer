@@ -490,3 +490,82 @@ fn real_fs_f11_macos_trash_and_cleanup() {
     // Double-check `RealFs.meta` reports `NotFound` for the trashed source.
     assert!(RealFs.meta(&file).is_err());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn real_fs_apfs_clonefile_same_volume_and_fallback() {
+    use std::os::unix::fs::MetadataExt;
+
+    let root = TempRoot::new("clonefile");
+    let src = root.path().join("source.bin");
+    let cloned = root.path().join("cloned.bin");
+    let streamed = root.path().join("streamed.bin");
+    let payload = vec![0x5Au8; 128 * 1024];
+    fs::write(&src, &payload).unwrap();
+
+    // 1. Same-volume APFS clone succeeds with distinct inode and identical bytes.
+    let fs_impl = RealFs;
+    let did_clone = fs_impl.clone_file(&src, &cloned).expect("clone_file ok");
+    assert!(did_clone, "expected APFS same-volume clonefile to succeed");
+    assert_eq!(fs::read(&cloned).unwrap(), payload);
+    let sm = fs::symlink_metadata(&src).unwrap();
+    let cm = fs::symlink_metadata(&cloned).unwrap();
+    assert_ne!(sm.ino(), cm.ino(), "clone should allocate distinct APFS inode");
+
+    // 2. Existing destination must return error (never silently overwrite).
+    let exists_err = fs_impl.clone_file(&src, &cloned).unwrap_err();
+    assert_eq!(exists_err.kind(), io::ErrorKind::AlreadyExists);
+
+    // 3. Symlink is never cloned/followed by clone_file (returns Ok(false)).
+    let link = root.path().join("src-link");
+    std::os::unix::fs::symlink(&src, &link).unwrap();
+    let link_out = root.path().join("link-out");
+    assert!(!fs_impl.clone_file(&link, &link_out).unwrap());
+    assert!(!link_out.exists());
+
+    // 4. Fallback errno classification for ENOTSUP (45), EXDEV (18), ENOSYS (78) vs EACCES (13).
+    assert!(kosh_platform::is_clone_fallback_errno(45));
+    assert!(kosh_platform::is_clone_fallback_errno(18));
+    assert!(kosh_platform::is_clone_fallback_errno(78));
+    assert!(!kosh_platform::is_clone_fallback_errno(13));
+
+    // 5. Fallback streaming copy (`F_NOCACHE` + chip-SHA-256) matches digest cleanly.
+    let got_hash = fs_impl
+        .copy_file_hashed(&src, &streamed, &mut |_| true)
+        .expect("stream copy ok");
+    let mut expected = ks_utility::sha256::Sha256::new();
+    expected.update(&payload);
+    assert_eq!(got_hash, expected.finish());
+    assert_eq!(fs::read(&streamed).unwrap(), payload);
+
+    // 6. Batch rename atomic execution & undo over RealFs including cycle swap (`a <-> b`).
+    let a = root.path().join("a.txt");
+    let b = root.path().join("b.txt");
+    fs::write(&a, b"alpha").unwrap();
+    fs::write(&b, b"beta").unwrap();
+    let swap_plan = vec![
+        kosh_core::batch_rename::RenamePlanItem {
+            source: a.clone(),
+            target: b.clone(),
+            old_name: "a.txt".into(),
+            new_name: "b.txt".into(),
+            issue: None,
+        },
+        kosh_core::batch_rename::RenamePlanItem {
+            source: b.clone(),
+            target: a.clone(),
+            old_name: "b.txt".into(),
+            new_name: "a.txt".into(),
+            issue: None,
+        },
+    ];
+    let undo_batch = kosh_core::batch_rename::execute_batch_rename(&fs_impl, &swap_plan)
+        .expect("atomic cycle swap");
+    assert_eq!(fs::read(&a).unwrap(), b"beta");
+    assert_eq!(fs::read(&b).unwrap(), b"alpha");
+    let undone = kosh_core::batch_rename::undo_batch_rename(&fs_impl, &undo_batch)
+        .expect("atomic undo");
+    assert_eq!(undone, 2);
+    assert_eq!(fs::read(&a).unwrap(), b"alpha");
+    assert_eq!(fs::read(&b).unwrap(), b"beta");
+}

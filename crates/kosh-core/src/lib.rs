@@ -2,6 +2,7 @@
 //! search words, settings, privacy-first journal, and EN/HI texts.
 #![forbid(unsafe_code)]
 
+pub mod batch_rename;
 pub mod crumbs;
 pub mod drives;
 pub mod fsys;

@@ -14,6 +14,7 @@
 //! - Safe fallback: if `root` is not indexed, disconnected, or the index returns an error other
 //!   than cancellation, search falls back to [`WalkFinder`] using [`RealFs`].
 
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -80,6 +81,90 @@ impl FileIndexFinder {
     /// Stops watchers, waits for active scans, saves dirty state, and releases the data-dir lock.
     pub fn close(&self) -> Result<(), IndexError> {
         self.index.close()
+    }
+
+    /// Returns `true` when `folder` belongs to an indexed root in memory.
+    pub fn is_indexed(&self, folder: &Path) -> bool {
+        let canon = canonical_for_index(folder);
+        self.index.folder(&canon).is_ok()
+    }
+
+    /// Returns O(1) recursive `(bytes, files, folders)` from `ks-file-index` `Dir.sums`,
+    /// or `None` when `folder` is not indexed.
+    pub fn folder_size(&self, folder: &Path) -> Option<(u64, u64, u64)> {
+        let canon = canonical_for_index(folder);
+        let fid = self.index.folder(&canon).ok()?;
+        let sz = self.index.folder_size(fid).ok()?;
+        Some((sz.bytes, sz.files, sz.folders))
+    }
+
+    /// Returns O(1) child folder sizes `(os_name, recursive_bytes)` from `Dir.sums` for an
+    /// indexed folder, with zero extra disk walks. Returns `None` if not indexed or not yet read.
+    pub fn folder_children_sizes(&self, folder: &Path) -> Option<Vec<(OsString, u64)>> {
+        let canon = canonical_for_index(folder);
+        let fid = self.index.folder(&canon).ok()?;
+        let listing = self.index.children(fid).ok()?;
+        if !listing.read {
+            return None;
+        }
+        let sizes = listing
+            .entries
+            .into_iter()
+            .filter(|e| e.folder.is_some() && !e.attributes.is_link())
+            .map(|e| (e.name, e.size))
+            .collect();
+        Some(sizes)
+    }
+
+    /// Fast global quick-jump search across all indexed roots (for `Cmd+P` / `Ctrl+P`).
+    pub fn search_quick(
+        &self,
+        raw_query: &str,
+        show_hidden: bool,
+        limit: usize,
+        cancel: &AtomicBool,
+    ) -> Vec<SearchHit> {
+        if limit == 0 || cancel.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let query = SearchQuery::parse(raw_query.trim(), kosh_core::search::SearchScope::Everywhere);
+        let text = build_index_query(&query);
+        let filter = Filter {
+            inside: None,
+            show_system: show_hidden,
+            only_connected: true,
+            ..Filter::default()
+        };
+        let fetch_limit = if show_hidden {
+            limit
+        } else {
+            limit.saturating_mul(4).max(100)
+        };
+        let Ok(res) = self.searcher.search(&text, &filter, fetch_limit) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(res.hits.len().min(limit));
+        for hit in &res.hits {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if !show_hidden && hit.attributes.is_hidden() {
+                continue;
+            }
+            if !show_hidden {
+                let has_dot = hit.path().components().any(|comp| {
+                    matches!(comp, Component::Normal(os) if os.as_encoded_bytes().starts_with(b"."))
+                });
+                if has_dot {
+                    continue;
+                }
+            }
+            out.push(map_hit(hit));
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out
     }
 
     fn search_indexed(
@@ -480,6 +565,50 @@ mod tests {
         let fb_hits = finder.search(&q_fb, &unindexed, 10, &cancel);
         assert_eq!(fb_hits.len(), 1);
         assert_eq!(fb_hits[0].name, "fallback_token.txt");
+
+        finder.close().unwrap();
+    }
+
+    #[test]
+    fn file_index_finder_returns_o1_recursive_folder_sizes_and_quick_jump() {
+        let root = TempRoot::new("sums");
+        let data = root.path().join("index-data");
+        let tree = root.path().join("tree");
+        let media = tree.join("Media");
+        let nested = media.join("2026");
+        let docs = tree.join("Docs");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(nested.join("clip.mp4"), vec![0u8; 4096]).unwrap();
+        fs::write(media.join("cover.jpg"), vec![0u8; 1024]).unwrap();
+        fs::write(docs.join("readme.md"), vec![0u8; 512]).unwrap();
+
+        let finder = FileIndexFinder::open(&data).unwrap();
+        let prog = finder.add_and_scan_root(&tree, Pace::Fast).unwrap();
+        assert!(prog.finished);
+        assert!(finder.is_indexed(&tree));
+
+        let (total_bytes, total_files, total_folders) = finder.folder_size(&tree).expect("indexed size");
+        assert_eq!(total_bytes, 4096 + 1024 + 512);
+        assert_eq!(total_files, 3);
+        assert!(total_folders >= 3);
+
+        let child_sizes = finder.folder_children_sizes(&tree).expect("child sums");
+        let media_sum = child_sizes
+            .iter()
+            .find(|(n, _)| n == "Media")
+            .map(|(_, s)| *s);
+        let docs_sum = child_sizes
+            .iter()
+            .find(|(n, _)| n == "Docs")
+            .map(|(_, s)| *s);
+        assert_eq!(media_sum, Some(4096 + 1024));
+        assert_eq!(docs_sum, Some(512));
+
+        let cancel = AtomicBool::new(false);
+        let quick = finder.search_quick("clip", false, 10, &cancel);
+        assert_eq!(quick.len(), 1);
+        assert_eq!(quick[0].name, "clip.mp4");
 
         finder.close().unwrap();
     }

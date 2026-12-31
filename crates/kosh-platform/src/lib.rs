@@ -19,11 +19,47 @@ mod finder;
 
 pub use finder::FileIndexFinder;
 #[cfg(unix)]
-pub use unix::{RealFs, is_macos_nocache_supported, list_drives};
+pub use unix::{RealFs, is_clone_fallback_errno, is_macos_nocache_supported, list_drives};
 #[cfg(target_os = "macos")]
 pub use unix::trash_item_returning_path;
 #[cfg(windows)]
 pub use windows::{RealFs, list_drives};
+
+/// Pure-Rust media metadata summary extracted via `ks_utility::media::probe` (zero subprocess).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaSummary {
+    pub format: String,
+    pub duration_ms: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+}
+
+/// Probes a video/audio container file using pure-Rust `ks_utility::media::probe::probe_file`.
+/// Returns `None` cleanly for unsupported containers, unreadable files, or malformed headers.
+pub fn probe_media_summary(path: &Path) -> Option<MediaSummary> {
+    use ks_utility::media::TrackType;
+    let info = ks_utility::media::probe_file(path).ok()?;
+    let duration_ms = info
+        .duration_us
+        .filter(|&us| us > 0)
+        .map(|us| (us / 1_000) as u64);
+    let video = info.tracks_of(TrackType::Video).next();
+    let audio = info.tracks_of(TrackType::Audio).next();
+    let (width, height) = video
+        .and_then(|t| t.video.as_ref())
+        .map(|v| (Some(v.width), Some(v.height)))
+        .unwrap_or((None, None));
+    Some(MediaSummary {
+        format: info.container.name().to_owned(),
+        duration_ms,
+        width,
+        height,
+        video_codec: video.map(|t| t.codec.name().to_owned()),
+        audio_codec: audio.map(|t| t.codec.name().to_owned()),
+    })
+}
 
 /// Real mounted drive metadata reported by the OS (no guessed totals).
 #[derive(Debug, Clone)]

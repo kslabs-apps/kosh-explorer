@@ -1,7 +1,8 @@
 //! Unix / macOS implementation of [`kosh_core::fsys::Fs`].
 //!
 //! Uses:
-//! - `F_NOCACHE` on macOS for F2 target verification reads
+//! - `F_NOCACHE` on macOS for F2 target verification reads and stream-copy fallback
+//! - APFS `clonefile(2)` with `CLONE_NOFOLLOW` for zero-copy same-volume copies (< 1 ms, 0 extra bytes)
 //! - `renamex_np(..., RENAME_EXCL)` on macOS for atomic non-replacing `rename_new`
 //! - `symlink_metadata` / `lstat` so links are never dereferenced (F7)
 //! - `SF_DATALESS` detection (F16) and `(st_dev, st_ino)` for F5
@@ -30,9 +31,22 @@ const F_NOCACHE: i32 = 48;
 const RENAME_EXCL: u32 = 0x0000_0004;
 #[cfg(target_os = "macos")]
 const XATTR_NOFOLLOW: i32 = 0x0001;
+#[cfg(target_os = "macos")]
+const CLONE_NOFOLLOW: u32 = 0x0001;
+#[cfg(target_os = "macos")]
+const ERRNO_EXDEV: i32 = 18;
+#[cfg(target_os = "macos")]
+const ERRNO_ENOTSUP: i32 = 45;
+#[cfg(target_os = "macos")]
+const ERRNO_ENOSYS: i32 = 78;
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
+    fn clonefile(
+        src: *const std::os::raw::c_char,
+        dst: *const std::os::raw::c_char,
+        flags: u32,
+    ) -> std::os::raw::c_int;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     fn renamex_np(
         from: *const std::os::raw::c_char,
@@ -61,6 +75,19 @@ unsafe extern "C" {
         position: u32,
         options: std::os::raw::c_int,
     ) -> std::os::raw::c_int;
+}
+
+/// Returns true when a `clonefile(2)` errno means the caller should fall back to streaming copy.
+pub fn is_clone_fallback_errno(errno: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(errno, ERRNO_ENOTSUP | ERRNO_EXDEV | ERRNO_ENOSYS)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = errno;
+        true
+    }
 }
 
 /// Returns true on macOS where `fcntl(fd, F_NOCACHE, 1)` is issued for F2 verification reads.
@@ -215,8 +242,29 @@ impl Fs for RealFs {
         fs::create_dir(path)
     }
 
+    fn clone_file(&self, from: &Path, to: &Path) -> io::Result<bool> {
+        #[cfg(target_os = "macos")]
+        {
+            clone_file_apfs(from, to)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (from, to);
+            Ok(false)
+        }
+    }
+
     fn copy_file_hashed(&self, from: &Path, to: &Path, tick: Tick) -> io::Result<[u8; 32]> {
         let mut src = File::open(from)?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            // Bypass page cache on streaming fallback reads (F2 / Spec 83 §3.5).
+            // SAFETY: `src` is a valid open file descriptor owned by this function.
+            unsafe {
+                let _ = fcntl(src.as_raw_fd(), F_NOCACHE, 1);
+            }
+        }
         // Start private (`0o600`) so restricted source files are never briefly world-readable
         // before `finish()` restores the source's POSIX mode.
         let mut dst = OpenOptions::new()
@@ -380,6 +428,41 @@ impl Fs for RealFs {
             Err(io::Error::from(io::ErrorKind::Unsupported))
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn clone_file_apfs(from: &Path, to: &Path) -> io::Result<bool> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let src_meta = fs::symlink_metadata(from)?;
+    if !src_meta.file_type().is_file() {
+        return Ok(false);
+    }
+    let Some(dst_parent) = to.parent() else {
+        return Ok(false);
+    };
+    let dst_parent_meta = fs::symlink_metadata(dst_parent)?;
+    // Only attempt COW clone on the same volume (`st_dev`); cross-volume falls back cleanly.
+    if src_meta.dev() != dst_parent_meta.dev() {
+        return Ok(false);
+    }
+
+    let c_from = CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let c_to = CString::new(to.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: `c_from` and `c_to` are valid NUL-terminated paths; `CLONE_NOFOLLOW` prevents
+    // following symlinks (F7). `clonefile` fails with EEXIST if `to` already exists.
+    let rc = unsafe { clonefile(c_from.as_ptr(), c_to.as_ptr(), CLONE_NOFOLLOW) };
+    if rc == 0 {
+        return Ok(true);
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error().is_some_and(is_clone_fallback_errno) {
+        return Ok(false);
+    }
+    Err(err)
 }
 
 #[cfg(target_os = "macos")]
