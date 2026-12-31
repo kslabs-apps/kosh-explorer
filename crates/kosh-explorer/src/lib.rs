@@ -1,6 +1,8 @@
 //! Kosh Explorer window on `gpui`: calm ledger UI over `kosh-core` and `kosh-platform`.
 #![forbid(unsafe_code)]
 
+pub mod icons;
+pub mod preview;
 pub mod state;
 pub mod strings;
 pub mod theme;

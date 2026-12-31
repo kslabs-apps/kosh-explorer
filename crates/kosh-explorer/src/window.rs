@@ -6,6 +6,7 @@
 //! - Polish #2: bottom scroll padding in the right pane when the floating progress pill is visible.
 //! - Polish #3: inline `This folder / Everywhere` scope toggle in search mode.
 
+use std::collections::HashSet;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,31 +15,36 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, FocusHandle, KeyBinding, KeyDownEvent, MouseButton,
-    Role, Stateful, Window, actions, div, prelude::*, px, relative, uniform_list,
+    AnyElement, AnyView, App, Context, Div, ElementId, FocusHandle, KeyBinding, KeyDownEvent,
+    MouseButton, Role, Stateful, Window, actions, div, img, prelude::*, px, relative,
+    uniform_list,
 };
+use kosh_core::batch_rename::{self, PlanIssue};
 use kosh_core::crumbs;
 use kosh_core::drives::{DriveEntry, format_bytes, format_size, format_sum};
 use kosh_core::fsys::{Fs, Kind};
 #[cfg(test)]
 use kosh_core::fsys::Entry;
 use kosh_core::ops::{self, Answer, Job, Question};
-use kosh_core::search::{Finder, SearchQuery, SearchScope, WalkFinder};
+use kosh_core::search::{Finder, SearchHit, SearchQuery, SearchScope, WalkFinder};
 use kosh_core::settings::{Language, Settings, Theme};
 use kosh_core::sort::SortBy;
 use kosh_core::tabs::ViewMode;
 use kosh_core::text::Key as CoreKey;
-use kosh_platform::RealFs;
+use kosh_platform::{FileIndexFinder, RealFs};
 
+use crate::icons::{self, Icon, kind_icon_for};
+use crate::preview::{self, PreviewContent};
 use crate::state::{
-    ActiveOp, ClipboardOp, ContextMenuState, ExplorerState, ModalAction, ModalState, OpKind,
-    PromptKind, SearchFilter, tab_title, theme_label,
+    ActiveOp, BatchField, ClipboardOp, ContextMenuState, ExplorerState, ModalAction, ModalState,
+    OpKind, PromptKind, SearchFilter, tab_title, theme_label,
 };
 use crate::strings::{UiKey, t, tc};
 use crate::theme::{
-    Colors, DATE_COL_PX, FOOTER_HEIGHT_PX, HEADER_HEIGHT_PX, KIND_COL_PX, PILL_SCROLL_PAD_PX,
-    ROW_HEIGHT_PX, SIDEBAR_WIDTH_PX, SIZE_BAR_TRACK_PX, SIZE_BAR_TRACK_SPLIT_PX, SIZE_COL_PX,
-    SUM_HEIGHT_PX, TABBAR_HEIGHT_PX, WAYBAR_HEIGHT_PX, ui_font,
+    BODY_LINE, COMPACT_LINE, Colors, DATE_COL_PX, FOOTER_HEIGHT_PX, HEADER_HEIGHT_PX, KIND_COL_PX,
+    PILL_SCROLL_PAD_PX, ROW_HEIGHT_PX, SIDEBAR_WIDTH_PX, SIZE_BAR_TRACK_PX,
+    SIZE_BAR_TRACK_SPLIT_PX, SIZE_COL_PX, SUM_HEIGHT_PX, TABBAR_HEIGHT_PX, WAYBAR_HEIGHT_PX,
+    ui_font,
 };
 
 actions!(
@@ -62,8 +68,11 @@ actions!(
         MoveDown,
         OpenSelected,
         RenameSelected,
+        UndoBatchRename,
         DeleteSelected,
         DeletePermanent,
+        OpenQuickJump,
+        TogglePreview,
         ToggleSettings,
         DismissOverlay,
     ]
@@ -101,6 +110,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", MoveDown, None),
         KeyBinding::new("enter", OpenSelected, None),
         KeyBinding::new("f2", RenameSelected, None),
+        KeyBinding::new(main_key!("z"), UndoBatchRename, None),
+        KeyBinding::new(main_key!("p"), OpenQuickJump, None),
+        KeyBinding::new("space", TogglePreview, None),
         KeyBinding::new("delete", DeleteSelected, None),
         KeyBinding::new(main_key!("backspace"), DeleteSelected, None),
         KeyBinding::new("shift-delete", DeletePermanent, None),
@@ -130,6 +142,9 @@ pub struct KoshWindow {
     left_size_cancel: Arc<AtomicBool>,
     right_size_cancel: Arc<AtomicBool>,
     search_cancel: Arc<AtomicBool>,
+    quick_cancel: Arc<AtomicBool>,
+    preview_cancel: Arc<AtomicBool>,
+    finder: Option<Arc<FileIndexFinder>>,
     /// Skip real disk reads in synthetic unit/UI tests.
     skip_disk_io: bool,
 }
@@ -139,6 +154,17 @@ impl KoshWindow {
         initial_dir: PathBuf,
         settings: Settings,
         settings_file: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_finder(initial_dir, settings, settings_file, None, window, cx)
+    }
+
+    pub fn new_with_finder(
+        initial_dir: PathBuf,
+        settings: Settings,
+        settings_file: Option<PathBuf>,
+        finder: Option<Arc<FileIndexFinder>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -153,6 +179,9 @@ impl KoshWindow {
             left_size_cancel: Arc::new(AtomicBool::new(false)),
             right_size_cancel: Arc::new(AtomicBool::new(false)),
             search_cancel: Arc::new(AtomicBool::new(false)),
+            quick_cancel: Arc::new(AtomicBool::new(false)),
+            preview_cancel: Arc::new(AtomicBool::new(false)),
+            finder,
             skip_disk_io: false,
         };
         window.focus(&this.focus, cx);
@@ -180,6 +209,9 @@ impl KoshWindow {
             left_size_cancel: Arc::new(AtomicBool::new(false)),
             right_size_cancel: Arc::new(AtomicBool::new(false)),
             search_cancel: Arc::new(AtomicBool::new(false)),
+            quick_cancel: Arc::new(AtomicBool::new(false)),
+            preview_cancel: Arc::new(AtomicBool::new(false)),
+            finder: None,
             skip_disk_io: true,
         }
     }
@@ -215,25 +247,39 @@ impl KoshWindow {
         } else {
             self.left_size_cancel.clone()
         };
+        let finder = self.finder.clone();
 
         cx.spawn(async move |this, cx| {
-            let listed = cx
+            let (listed, indexed_sums) = cx
                 .background_executor()
-                .spawn(async move { RealFs.list(&target) })
+                .spawn(async move {
+                    let listed = RealFs.list(&target);
+                    // Instant O(1) WizTree recursive folder sizes from `ks-file-index` `Dir.sums`.
+                    let sums = finder.as_ref().and_then(|f| f.folder_children_sizes(&target));
+                    (listed, sums)
+                })
                 .await;
-            let folders: Vec<(std::ffi::OsString, PathBuf)> = match &listed {
-                Ok(entries) => entries
-                    .iter()
-                    .filter(|e| e.kind == Kind::Folder && !e.cloud_only)
-                    .map(|e| (e.name.clone(), path.join(&e.name)))
-                    .collect(),
-                Err(_) => Vec::new(),
+            let has_indexed_sums = indexed_sums.is_some();
+            let folders: Vec<(std::ffi::OsString, PathBuf)> = if has_indexed_sums {
+                Vec::new()
+            } else {
+                match &listed {
+                    Ok(entries) => entries
+                        .iter()
+                        .filter(|e| e.kind == Kind::Folder && !e.cloud_only)
+                        .map(|e| (e.name.clone(), path.join(&e.name)))
+                        .collect(),
+                    Err(_) => Vec::new(),
+                }
             };
             let _ = this.update(cx, |this, cx| {
                 let data = this.state.pane_data_mut(right);
                 match listed {
                     Ok(entries) => {
                         data.set_entries(path.clone(), entries, sort, show_hidden);
+                        if let Some(sums) = indexed_sums {
+                            data.apply_indexed_folder_sizes(sums);
+                        }
                     }
                     Err(e) => {
                         data.path = path.clone();
@@ -244,10 +290,13 @@ impl KoshWindow {
                 if this.state.active_view() == ViewMode::Columns && !right {
                     this.refresh_columns_sync();
                 }
+                if this.state.preview_open {
+                    this.refresh_preview(cx);
+                }
                 cx.notify();
             });
 
-            // Background growing folder sizes (Polish #1): never follows links or cloud placeholders (F7, F16).
+            // Background growing folder sizes fallback (unindexed roots only): never follows links or cloud placeholders (F7, F16).
             if !folders.is_empty() {
                 for (name, fpath) in folders {
                     if size_cancel.load(Ordering::Relaxed) {
@@ -342,19 +391,157 @@ impl KoshWindow {
                 .unwrap_or_else(|| self.state.tabs.active_pane().current().path.clone()),
         };
         let cancel = self.search_cancel.clone();
+        let finder = self.finder.clone();
+        let show_hidden = self.state.settings.show_hidden;
+        let mut query = query;
+        query.show_hidden = show_hidden;
         self.state.search_running = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let hits = cx
                 .background_executor()
                 .spawn(async move {
-                    let finder = WalkFinder { fs: &RealFs };
-                    finder.search(&query, &root, 500, &cancel)
+                    if let Some(idx) = finder {
+                        idx.search(&query, &root, 500, &cancel)
+                    } else {
+                        let walker = WalkFinder { fs: &RealFs };
+                        walker.search(&query, &root, 500, &cancel)
+                    }
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.state.search_hits = hits;
                 this.state.search_running = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_quick_search(&mut self, cx: &mut Context<Self>) {
+        let raw = self.state.quick_query.trim().to_owned();
+        let prev = std::mem::replace(&mut self.quick_cancel, Arc::new(AtomicBool::new(false)));
+        prev.store(true, Ordering::Relaxed);
+        self.state.quick_cursor = 0;
+
+        if self.skip_disk_io || self.finder.is_none() {
+            // Instant local filter over current folder rows when unindexed or synthetic.
+            let q = raw.to_lowercase();
+            let dir = self.state.active_data().path.clone();
+            self.state.quick_hits = self
+                .state
+                .active_data()
+                .rows
+                .iter()
+                .filter(|r| q.is_empty() || r.display_name.to_lowercase().contains(&q))
+                .take(40)
+                .map(|r| SearchHit {
+                    name: r.os_name.clone(),
+                    place: dir.clone(),
+                    kind: r.kind,
+                    len: r.len,
+                    modified: r.modified,
+                    connected: true,
+                    cloud_only: r.cloud_only,
+                })
+                .collect();
+            cx.notify();
+            return;
+        }
+
+        if raw.is_empty() {
+            self.state.quick_hits.clear();
+            cx.notify();
+            return;
+        }
+        let finder = self.finder.clone();
+        let show_hidden = self.state.settings.show_hidden;
+        let cancel = self.quick_cancel.clone();
+        cx.spawn(async move |this, cx| {
+            let hits = cx
+                .background_executor()
+                .spawn(async move {
+                    finder
+                        .map(|f| f.search_quick(&raw, show_hidden, 40, &cancel))
+                        .unwrap_or_default()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.state.quick_hits = hits;
+                this.state.quick_cursor = 0;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.state.preview_open {
+            return;
+        }
+        let prev = std::mem::replace(&mut self.preview_cancel, Arc::new(AtomicBool::new(false)));
+        prev.store(true, Ordering::Relaxed);
+        let target = {
+            let d = self.state.active_data();
+            d.rows.get(d.cursor).map(|r| {
+                let (bytes, _) = d.effective_size(r);
+                (d.path.join(&r.os_name), r.kind, r.cloud_only, bytes)
+            })
+        };
+        let Some((path, kind, cloud_only, bytes)) = target else {
+            self.state.preview = PreviewContent::Empty;
+            cx.notify();
+            return;
+        };
+        if self.skip_disk_io {
+            let name = path
+                .file_name()
+                .map(kosh_core::names::display_name)
+                .unwrap_or_default();
+            self.state.preview = if cloud_only {
+                PreviewContent::CloudOnly { bytes }
+            } else if kind == Kind::Folder {
+                PreviewContent::Folder {
+                    path,
+                    name,
+                    bytes,
+                    items: None,
+                }
+            } else {
+                PreviewContent::Binary { path, name, bytes }
+            };
+            cx.notify();
+            return;
+        }
+        let cancel = self.preview_cancel.clone();
+        let cancel_bg = cancel.clone();
+        let finder = self.finder.clone();
+        cx.spawn(async move |this, cx| {
+            let content = cx
+                .background_executor()
+                .spawn(async move {
+                    if cancel_bg.load(Ordering::Relaxed) {
+                        return PreviewContent::Empty;
+                    }
+                    let (final_bytes, folder_items) = if kind == Kind::Folder {
+                        if let Some((b, files, folders)) =
+                            finder.as_ref().and_then(|f| f.folder_size(&path))
+                        {
+                            (b, Some(files.saturating_add(folders)))
+                        } else {
+                            (bytes, None)
+                        }
+                    } else {
+                        (bytes, None)
+                    };
+                    preview::load_preview(&path, kind, cloud_only, final_bytes, folder_items)
+                })
+                .await;
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.state.preview = content;
                 cx.notify();
             });
         })
@@ -472,6 +659,37 @@ impl KoshWindow {
                     let _ = tx.send(ans);
                 }
             }
+            ModalState::BatchRename { ref plan, .. } => {
+                if action == ModalAction::Confirm {
+                    if plan.iter().any(|p| p.issue.is_some()) {
+                        self.state.status_notice =
+                            Some(t(self.state.settings.language, UiKey::BatchRenameInvalid).into());
+                        self.state.modal = Some(modal);
+                        cx.notify();
+                        return;
+                    }
+                    let lang = self.state.settings.language;
+                    match batch_rename::execute_batch_rename(&RealFs, plan) {
+                        Ok(undo_batch) => {
+                            let count = undo_batch.pairs.len();
+                            if count == 0 {
+                                self.state.status_notice =
+                                    Some(t(lang, UiKey::BatchRenameNothing).into());
+                            } else {
+                                self.state.undo_stack.push(undo_batch);
+                                self.state.status_notice = Some(
+                                    t(lang, UiKey::OperationDone)
+                                        .replace("{count}", &count.to_string()),
+                                );
+                            }
+                            self.reload_active(cx);
+                        }
+                        Err(e) => {
+                            self.state.status_notice = Some(e.to_string());
+                        }
+                    }
+                }
+            }
             ModalState::Prompt { kind, value } => {
                 if action == ModalAction::Confirm && !value.trim().is_empty() {
                     let win_rules = cfg!(windows);
@@ -512,23 +730,105 @@ impl KoshWindow {
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(modal) = &mut self.state.modal {
-            if let ModalState::Prompt { value, .. } = modal {
-                let ks = &ev.keystroke;
-                if ks.key == "backspace" {
-                    value.pop();
-                    cx.notify();
-                } else if ks.key == "enter" {
-                    self.answer_modal(ModalAction::Confirm, cx);
-                } else if ks.key == "escape" {
-                    self.answer_modal(ModalAction::Cancel, cx);
-                } else if let Some(s) = &ks.key_char
-                    && !ks.modifiers.control
-                    && !ks.modifiers.platform
-                {
-                    value.push_str(s);
+            match modal {
+                ModalState::Prompt { value, .. } => {
+                    let ks = &ev.keystroke;
+                    if ks.key == "backspace" {
+                        value.pop();
+                        cx.notify();
+                    } else if ks.key == "enter" {
+                        self.answer_modal(ModalAction::Confirm, cx);
+                    } else if ks.key == "escape" {
+                        self.answer_modal(ModalAction::Cancel, cx);
+                    } else if let Some(s) = &ks.key_char
+                        && !ks.modifiers.control
+                        && !ks.modifiers.platform
+                    {
+                        value.push_str(s);
+                        cx.notify();
+                    }
+                }
+                ModalState::BatchRename { opts, start_text, active_field, .. } => {
+                    let ks = &ev.keystroke;
+                    if ks.key == "tab" {
+                        *active_field = active_field.next();
+                        cx.notify();
+                        return;
+                    }
+                    if ks.key == "enter" {
+                        self.answer_modal(ModalAction::Confirm, cx);
+                        return;
+                    }
+                    if ks.key == "escape" {
+                        self.answer_modal(ModalAction::Cancel, cx);
+                        return;
+                    }
+                    let buf = match active_field {
+                        BatchField::Find => &mut opts.find,
+                        BatchField::Replace => &mut opts.replace,
+                        BatchField::Prefix => &mut opts.prefix,
+                        BatchField::Suffix => &mut opts.suffix,
+                        BatchField::StartNumber => start_text,
+                    };
+                    if ks.key == "backspace" {
+                        buf.pop();
+                        modal.recompute_batch_plan();
+                        cx.notify();
+                    } else if let Some(s) = &ks.key_char
+                        && !ks.modifiers.control
+                        && !ks.modifiers.platform
+                        && s != "\n"
+                        && s != "\r"
+                        && (*active_field != BatchField::StartNumber
+                            || s.chars().all(|ch| ch.is_ascii_digit()))
+                    {
+                        buf.push_str(s);
+                        modal.recompute_batch_plan();
+                        cx.notify();
+                    }
+                }
+                ModalState::Question { .. } => {}
+            }
+            return;
+        }
+        if self.state.quick_open {
+            let ks = &ev.keystroke;
+            if ks.key == "backspace" {
+                self.state.quick_query.pop();
+                self.run_quick_search(cx);
+            } else if ks.key == "down" {
+                if !self.state.quick_hits.is_empty() {
+                    self.state.quick_cursor =
+                        (self.state.quick_cursor + 1).min(self.state.quick_hits.len() - 1);
                     cx.notify();
                 }
-                return;
+            } else if ks.key == "up" {
+                self.state.quick_cursor = self.state.quick_cursor.saturating_sub(1);
+                cx.notify();
+            } else if ks.key == "enter" {
+                if let Some(hit) = self.state.quick_hits.get(self.state.quick_cursor).cloned() {
+                    let target = hit.path();
+                    self.state.quick_open = false;
+                    self.state.quick_query.clear();
+                    if hit.kind == Kind::Folder {
+                        self.navigate_active(target, cx);
+                    } else {
+                        open_with_os(&target);
+                        cx.notify();
+                    }
+                }
+            } else if ks.key == "escape" {
+                self.state.quick_open = false;
+                self.state.quick_query.clear();
+                cx.notify();
+            } else if let Some(s) = &ks.key_char
+                && !ks.modifiers.control
+                && !ks.modifiers.platform
+                && s != "\n"
+                && s != "\r"
+            {
+                self.state.quick_query.push_str(s);
+                self.run_quick_search(cx);
             }
             return;
         }
@@ -709,12 +1009,20 @@ impl KoshWindow {
 
     fn on_move_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
         self.state.active_data_mut().move_cursor(-1);
-        cx.notify();
+        if self.state.preview_open {
+            self.refresh_preview(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn on_move_down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
         self.state.active_data_mut().move_cursor(1);
-        cx.notify();
+        if self.state.preview_open {
+            self.refresh_preview(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn on_open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
@@ -737,6 +1045,19 @@ impl KoshWindow {
     }
 
     fn on_rename(&mut self, _: &RenameSelected, _: &mut Window, cx: &mut Context<Self>) {
+        let selected_paths = self.state.active_data().selected_paths();
+        if selected_paths.len() > 1 {
+            let existing: HashSet<std::ffi::OsString> = self
+                .state
+                .active_data()
+                .rows
+                .iter()
+                .map(|r| r.os_name.clone())
+                .collect();
+            self.state.modal = Some(ModalState::batch_rename(selected_paths, existing));
+            cx.notify();
+            return;
+        }
         let target = {
             let d = self.state.active_data();
             d.rows
@@ -751,6 +1072,55 @@ impl KoshWindow {
                 },
                 value: name,
             });
+            cx.notify();
+        }
+    }
+
+    fn on_undo_batch_rename(&mut self, _: &UndoBatchRename, _: &mut Window, cx: &mut Context<Self>) {
+        if self.state.modal.is_some() || self.state.path_editing || self.state.search_open || self.state.quick_open {
+            return;
+        }
+        let Some(batch) = self.state.undo_stack.pop() else { return };
+        let lang = self.state.settings.language;
+        match batch_rename::undo_batch_rename(&RealFs, &batch) {
+            Ok(count) => {
+                self.state.status_notice = Some(
+                    t(lang, UiKey::BatchRenameUndoDone).replace("{count}", &count.to_string()),
+                );
+                self.reload_active(cx);
+            }
+            Err(e) => {
+                self.state.status_notice = Some(e.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_open_quick_jump(&mut self, _: &OpenQuickJump, _: &mut Window, cx: &mut Context<Self>) {
+        self.state.context_menu = None;
+        self.state.path_editing = false;
+        self.state.quick_open = !self.state.quick_open;
+        if self.state.quick_open {
+            self.state.quick_query.clear();
+            self.run_quick_search(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn on_toggle_preview(&mut self, _: &TogglePreview, _: &mut Window, cx: &mut Context<Self>) {
+        if self.state.modal.is_some()
+            || self.state.path_editing
+            || self.state.search_open
+            || self.state.quick_open
+        {
+            return;
+        }
+        self.state.preview_open = !self.state.preview_open;
+        if self.state.preview_open {
+            self.refresh_preview(cx);
+        } else {
+            self.state.preview = PreviewContent::Empty;
             cx.notify();
         }
     }
@@ -799,6 +1169,10 @@ impl KoshWindow {
     fn on_dismiss(&mut self, _: &DismissOverlay, _: &mut Window, cx: &mut Context<Self>) {
         if self.state.context_menu.take().is_some() {
             cx.notify();
+        } else if self.state.quick_open {
+            self.state.quick_open = false;
+            self.state.quick_query.clear();
+            cx.notify();
         } else if self.state.modal.is_some() {
             self.answer_modal(ModalAction::Cancel, cx);
         } else if self.state.settings_open {
@@ -811,6 +1185,10 @@ impl KoshWindow {
             self.state.search_open = false;
             self.state.search_query.clear();
             self.state.search_hits.clear();
+            cx.notify();
+        } else if self.state.preview_open {
+            self.state.preview_open = false;
+            self.state.preview = PreviewContent::Empty;
             cx.notify();
         }
     }
@@ -847,11 +1225,15 @@ impl KoshWindow {
                         .id(ElementId::Name(format!("tab-close-{i}").into()))
                         .role(Role::Button)
                         .aria_label(t(l, UiKey::Core(CoreKey::CloseTab)))
-                        .text_size(px(12.))
-                        .text_color(c.muted)
-                        .px_1()
+                        .p(px(2.))
+                        .rounded(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(c.raised))
+                        .focus_visible(|s| s.border_2().border_color(c.accent))
                         .cursor_pointer()
-                        .child("×")
+                        .child(icons::icon(Icon::X, 12., c.muted))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.state.tabs.active_pane_mut().close_tab(i) {
                                 this.save_settings();
@@ -890,15 +1272,28 @@ impl KoshWindow {
             .border_color(c.hairline)
             .children(tabs)
             .child(
-                icon_btn("tab-new", "+", t(l, UiKey::Core(CoreKey::NewTab)), false, c).on_click(
-                    cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)),
-                ),
+                icon_btn("tab-new", Icon::Plus, t(l, UiKey::Core(CoreKey::NewTab)), false, c)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)),
+                    ),
             )
             .child(div().flex_1())
             .child(
                 icon_btn(
+                    "quick-open-btn",
+                    Icon::Palette,
+                    t(l, UiKey::QuickOpen),
+                    self.state.quick_open,
+                    c,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_open_quick_jump(&OpenQuickJump, window, cx)
+                })),
+            )
+            .child(
+                icon_btn(
                     "settings-btn",
-                    "≡",
+                    Icon::Menu,
                     t(l, UiKey::Core(CoreKey::Settings)),
                     self.state.settings_open,
                     c,
@@ -992,7 +1387,7 @@ impl KoshWindow {
                 let target = PathBuf::from(&cr.path);
                 let is_last = i == last;
                 if i > 0 {
-                    row = row.child(div().text_color(c.muted).child("›"));
+                    row = row.child(icons::icon(Icon::ChevronRight, 12., c.muted));
                 }
                 row = row.child(
                     div()
@@ -1033,7 +1428,8 @@ impl KoshWindow {
             .items_center()
             .gap_2()
             .cursor_pointer()
-            .child(div().text_color(c.muted).child("⌕"))
+            .focus_visible(|s| s.border_2().border_color(c.accent))
+            .child(icons::icon(Icon::Search, 14., c.muted))
             .child(
                 div()
                     .flex_1()
@@ -1076,17 +1472,17 @@ impl KoshWindow {
             .items_center()
             .gap_1()
             .child(
-                icon_btn("nav-back", "←", t(l, UiKey::Back), false, c).on_click(
+                icon_btn("nav-back", Icon::Back, t(l, UiKey::Back), false, c).on_click(
                     cx.listener(|this, _, window, cx| this.on_go_back(&GoBack, window, cx)),
                 ),
             )
             .child(
-                icon_btn("nav-fwd", "→", t(l, UiKey::Forward), false, c).on_click(
+                icon_btn("nav-fwd", Icon::Forward, t(l, UiKey::Forward), false, c).on_click(
                     cx.listener(|this, _, window, cx| this.on_go_forward(&GoForward, window, cx)),
                 ),
             )
             .child(
-                icon_btn("nav-up", "↑", t(l, UiKey::Up), false, c).on_click(
+                icon_btn("nav-up", Icon::Up, t(l, UiKey::Up), false, c).on_click(
                     cx.listener(|this, _, window, cx| this.on_go_up(&GoUp, window, cx)),
                 ),
             )
@@ -1094,7 +1490,7 @@ impl KoshWindow {
             .child(
                 icon_btn(
                     "view-list",
-                    "▤",
+                    Icon::ListView,
                     t(l, UiKey::ListView),
                     view == ViewMode::List,
                     c,
@@ -1106,7 +1502,7 @@ impl KoshWindow {
             .child(
                 icon_btn(
                     "view-cols",
-                    "▥",
+                    Icon::ColumnsView,
                     t(l, UiKey::ColumnView),
                     view == ViewMode::Columns,
                     c,
@@ -1116,11 +1512,23 @@ impl KoshWindow {
                 })),
             )
             .child(
-                icon_btn("view-split", "◫", tc(l, CoreKey::SplitPane), split, c).on_click(
+                icon_btn("view-split", Icon::Split, tc(l, CoreKey::SplitPane), split, c).on_click(
                     cx.listener(|this, _, window, cx| {
                         this.on_toggle_split(&ToggleSplit, window, cx)
                     }),
                 ),
+            )
+            .child(
+                icon_btn(
+                    "view-preview",
+                    Icon::Eye,
+                    t(l, UiKey::Preview),
+                    self.state.preview_open,
+                    c,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_toggle_preview(&TogglePreview, window, cx)
+                })),
             )
             .child(div().pl_2().child(search_box))
     }
@@ -1143,8 +1551,9 @@ impl KoshWindow {
                 .gap_2()
                 .when(on, |d| d.bg(c.sel).text_color(c.text))
                 .when(!on, |d| d.text_color(c.subtle).hover(|s| s.bg(c.raised)))
+                .focus_visible(|s| s.border_2().border_color(c.accent))
                 .cursor_pointer()
-                .child(div().text_color(if on { c.accent } else { c.muted }).child("▸"))
+                .child(icons::icon(Icon::Folder, 14., if on { c.accent } else { c.muted }))
                 .child(div().flex_1().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.navigate_active(target.clone(), cx);
@@ -1175,8 +1584,19 @@ impl KoshWindow {
                 .flex_col()
                 .gap_1()
                 .text_color(if d.connected { c.text } else { c.subtle })
-                .when(d.connected, |el| el.cursor_pointer().hover(|s| s.bg(c.raised)))
-                .child(div().truncate().text_size(px(13.)).child(d.label.clone()))
+                .when(d.connected, |el| {
+                    el.cursor_pointer()
+                        .hover(|s| s.bg(c.raised))
+                        .focus_visible(|s| s.border_2().border_color(c.accent))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icons::icon(Icon::Drive, 14., if d.connected { c.subtle } else { c.muted }))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(d.label.clone())),
+                )
                 .child(div().text_size(px(12.)).text_color(c.subtle).child(free_str))
                 .child(if d.connected {
                     div()
@@ -1463,18 +1883,11 @@ impl KoshWindow {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_color(if is_folder { c.accent } else { c.muted })
-                                            .child(if is_folder {
-                                                "▸"
-                                            } else if row.kind == Kind::Link {
-                                                "↗"
-                                            } else {
-                                                "·"
-                                            }),
-                                    )
+                                    .child(icons::icon(
+                                        kind_icon_for(row.kind, row.to_folder, row.cloud_only, row.ext.as_deref()),
+                                        15.,
+                                        if is_folder { c.accent } else { c.subtle },
+                                    ))
                                     .child(div().flex_1().min_w_0().truncate().child(name_display.clone())),
                             )
                             // Single vertical size rule with bar growing LEFT from the rule.
@@ -1531,13 +1944,22 @@ impl KoshWindow {
                             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                                 this.state.tabs.right_focused = right && this.state.tabs.right.is_some();
                                 this.state.context_menu = None;
-                                this.state.pane_data_mut(right).select_only(i);
+                                let mods = ev.modifiers();
+                                if mods.shift {
+                                    this.state.pane_data_mut(right).select_range_to(i);
+                                } else if mods.platform || mods.control {
+                                    this.state.pane_data_mut(right).toggle_select(i);
+                                } else {
+                                    this.state.pane_data_mut(right).select_only(i);
+                                }
                                 if ev.click_count() >= 2 {
                                     if is_folder {
                                         this.navigate_active(full_path.clone(), cx);
                                     } else {
                                         open_with_os(&full_path);
                                     }
+                                } else if this.state.preview_open {
+                                    this.refresh_preview(cx);
                                 }
                                 cx.notify();
                             }))
@@ -1612,6 +2034,15 @@ impl KoshWindow {
                                 .text_color(c.subtle)
                                 .child(t(l, UiKey::SizingCount)),
                         )
+                    })
+                    .when(data.indexed_sizes && data.sizing_complete, |d| {
+                        d.child(
+                            div()
+                                .pl_3()
+                                .text_size(px(12.))
+                                .text_color(c.accent)
+                                .child(t(l, UiKey::IndexedBadge)),
+                        )
                     }),
             );
 
@@ -1671,8 +2102,13 @@ impl KoshWindow {
                     .gap_2()
                     .hover(|s| s.bg(c.raised))
                     .cursor_pointer()
+                    .child(icons::icon(
+                        kind_icon_for(row.kind, row.to_folder, row.cloud_only, row.ext.as_deref()),
+                        14.,
+                        if is_folder { c.accent } else { c.subtle },
+                    ))
                     .child(div().flex_1().min_w_0().truncate().child(name))
-                    .when(is_folder, |d| d.child(div().text_color(c.muted).child("›")))
+                    .when(is_folder, |d| d.child(icons::icon(Icon::ChevronRight, 12., c.muted)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if is_folder {
                             this.navigate_active(target.clone(), cx);
@@ -1784,6 +2220,16 @@ impl KoshWindow {
                 .gap_3()
                 .when(connected, |d| d.cursor_pointer().hover(|s| s.bg(c.sel)))
                 .when(!connected, |d| d.text_color(c.subtle))
+                .child(icons::icon(
+                    kind_icon_for(
+                        h.kind,
+                        h.kind == Kind::Folder,
+                        h.cloud_only,
+                        kosh_core::names::real_extension(&h.name).as_deref(),
+                    ),
+                    14.,
+                    if h.kind == Kind::Folder { c.accent } else { c.subtle },
+                ))
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .child(
                     div()
@@ -1941,7 +2387,7 @@ impl KoshWindow {
                         .child(
                             icon_btn(
                                 "pill-pause",
-                                if paused { "▶" } else { "⏸" },
+                                if paused { Icon::Play } else { Icon::Pause },
                                 tc(l, if paused { CoreKey::Resume } else { CoreKey::Pause }),
                                 false,
                                 c,
@@ -1953,7 +2399,7 @@ impl KoshWindow {
                             })),
                         )
                         .child(
-                            icon_btn("pill-cancel", "×", tc(l, CoreKey::Cancel), false, c)
+                            icon_btn("pill-cancel", Icon::X, tc(l, CoreKey::Cancel), false, c)
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cancel_flag.store(true, Ordering::Relaxed);
                                     cx.notify();
@@ -2131,15 +2577,200 @@ impl KoshWindow {
                         cx,
                     );
                 },
-            )));
+            )))
+            .when(!ks_items.is_empty() || is_folder, |d| {
+                let mut d = d.child(div().my_1().h(px(1.)).bg(c.hairline));
+                for key in ks_items {
+                    let target = path.clone();
+                    let label = t(l, key);
+                    let id = match key {
+                        UiKey::OpenInKarya => "ctx-ks-karya",
+                        UiKey::OpenInAgni => "ctx-ks-agni",
+                        UiKey::PlayInJaiPlayer => "ctx-ks-jai",
+                        UiKey::ExtractPotliZip => "ctx-ks-potli-extract",
+                        UiKey::PackPotliZip => "ctx-ks-potli-pack",
+                        _ => "ctx-ks-other",
+                    };
+                    d = d.child(item(id, label).on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.context_menu = None;
+                        launch_ks_handoff(key, &target);
+                        cx.notify();
+                    })));
+                }
+                if is_folder && !self.state.ks_apps.agni_forge {
+                    let target = path.clone();
+                    d = d.child(item("ctx-os-terminal", t(l, UiKey::OpenTerminalHere)).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.state.context_menu = None;
+                            open_os_terminal(&target);
+                            cx.notify();
+                        }),
+                    ));
+                }
+                d
+            });
 
-        let _ = ks_items;
         Some(panel.into_any_element())
     }
 
     fn render_modal(&self, l: Language, c: Colors, cx: &mut Context<Self>) -> Option<AnyElement> {
         let modal = self.state.modal.as_ref()?;
         let body: Div = match modal {
+            ModalState::BatchRename { opts, start_text, active_field, plan, .. } => {
+                let count = plan.len();
+                let has_issue = plan.iter().any(|p| p.issue.is_some());
+                let field_box = |id: &'static str, field: BatchField, label: &'static str, val: &str| {
+                    let active = *active_field == field;
+                    div()
+                        .id(id)
+                        .role(Role::TextInput)
+                        .aria_label(label)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .flex_1()
+                        .min_w(px(90.))
+                        .child(div().text_size(px(12.)).text_color(c.subtle).child(label))
+                        .child(
+                            div()
+                                .h(px(32.))
+                                .px_2()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(if active { c.accent } else { c.border })
+                                .when(active, |d| d.border_2())
+                                .bg(c.bg)
+                                .flex()
+                                .items_center()
+                                .text_color(c.text)
+                                .truncate()
+                                .child(val.to_owned()),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(ModalState::BatchRename { active_field, .. }) =
+                                &mut this.state.modal
+                            {
+                                *active_field = field;
+                            }
+                            cx.notify();
+                        }))
+                };
+                let counter_on = opts.append_counter;
+                let preview_rows = plan.iter().take(10).enumerate().map(|(idx, item)| {
+                    let issue_label = item.issue.map(|iss| match iss {
+                        PlanIssue::InvalidName(_) => t(l, UiKey::BatchRenameInvalid),
+                        PlanIssue::DuplicateTarget => t(l, UiKey::BatchRenameDuplicate),
+                        PlanIssue::ExistingCollision => t(l, UiKey::BatchRenameCollision),
+                    });
+                    div()
+                        .id(ElementId::Name(format!("br-row-{idx}").into()))
+                        .h(px(28.))
+                        .px_2()
+                        .border_b_1()
+                        .border_color(c.hairline)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .child(div().flex_1().min_w_0().truncate().text_color(c.subtle).child(item.old_name.clone()))
+                        .child(icons::icon(Icon::ChevronRight, 11., c.muted))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(if issue_label.is_some() { c.warning } else { c.text })
+                                .child(item.new_name.clone()),
+                        )
+                        .when_some(issue_label, |d, msg| {
+                            d.child(div().flex_none().text_color(c.warning).child(msg))
+                        })
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .line_height(relative(COMPACT_LINE))
+                            .child(t(l, UiKey::BatchRename).replace("{count}", &count.to_string())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(field_box("br-find", BatchField::Find, t(l, UiKey::BatchRenameFind), &opts.find))
+                            .child(field_box("br-replace", BatchField::Replace, t(l, UiKey::BatchRenameReplace), &opts.replace)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(field_box("br-prefix", BatchField::Prefix, t(l, UiKey::BatchRenamePrefix), &opts.prefix))
+                            .child(field_box("br-suffix", BatchField::Suffix, t(l, UiKey::BatchRenameSuffix), &opts.suffix))
+                            .child(field_box("br-start", BatchField::StartNumber, t(l, UiKey::BatchRenameStart), start_text)),
+                    )
+                    .child(
+                        div()
+                            .id("br-counter")
+                            .role(Role::CheckBox)
+                            .aria_label(t(l, UiKey::BatchRenameCounter))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .w(px(16.))
+                                    .h(px(16.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(if counter_on { c.accent } else { c.border })
+                                    .when(counter_on, |b| b.bg(c.accent).flex().items_center().justify_center().child(icons::icon(Icon::Check, 11., c.on_accent))),
+                            )
+                            .child(div().text_size(px(13.)).child(t(l, UiKey::BatchRenameCounter)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(modal) = &mut this.state.modal {
+                                    if let ModalState::BatchRename { opts, .. } = modal {
+                                        opts.append_counter = !opts.append_counter;
+                                    }
+                                    modal.recompute_batch_plan();
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .max_h(px(220.))
+                            .overflow_hidden()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(c.hairline)
+                            .bg(c.bg)
+                            .flex()
+                            .flex_col()
+                            .children(preview_rows),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(btn("modal-cancel", tc(l, CoreKey::Cancel), false, c).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.answer_modal(ModalAction::Cancel, cx)
+                                }),
+                            ))
+                            .child(
+                                btn("modal-ok", t(l, UiKey::BatchRenameApply), !has_issue, c)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.answer_modal(ModalAction::Confirm, cx)
+                                    })),
+                            ),
+                    )
+            }
             ModalState::Prompt { kind, value } => {
                 let title = match kind {
                     PromptKind::NewFolder => t(l, UiKey::NewFolderPrompt).to_owned(),
@@ -2226,7 +2857,7 @@ impl KoshWindow {
                     .flex_col()
                     .gap_4()
                     .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::MEDIUM).child(title))
-                    .child(div().text_color(c.subtle).child(body_text))
+                    .child(div().text_color(c.subtle).line_height(relative(BODY_LINE)).child(body_text))
                     .when(allows_all, |d| {
                         d.child(
                             div()
@@ -2390,7 +3021,7 @@ impl KoshWindow {
                                 .child(tc(l, CoreKey::Settings)),
                         )
                         .child(
-                            icon_btn("settings-close", "×", t(l, UiKey::SettingsClose), false, c)
+                            icon_btn("settings-close", Icon::X, t(l, UiKey::SettingsClose), false, c)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.state.settings_open = false;
                                     cx.notify();
@@ -2486,6 +3117,425 @@ impl KoshWindow {
                 .into_any_element(),
         )
     }
+
+    fn render_preview_pane(&self, l: Language, c: Colors, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.state.preview_open {
+            return None;
+        }
+        let handoff_path = self.state.active_data().rows.get(self.state.active_data().cursor).map(|r| {
+            let d = self.state.active_data();
+            (d.path.join(&r.os_name), r.is_folder_like(), r.ext.clone())
+        });
+        let content_el: AnyElement = match &self.state.preview {
+            PreviewContent::Empty => div()
+                .text_color(c.muted)
+                .line_height(relative(BODY_LINE))
+                .child(t(l, UiKey::PreviewEmpty))
+                .into_any_element(),
+            PreviewContent::CloudOnly { bytes } => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(icons::icon(Icon::Cloud, 24., c.warning))
+                .child(div().text_color(c.warning).line_height(relative(BODY_LINE)).child(t(l, UiKey::CloudOnly)))
+                .child(div().text_size(px(12.)).text_color(c.subtle).child(format_bytes(*bytes)))
+                .into_any_element(),
+            PreviewContent::Folder { name, bytes, items, .. } => {
+                let mut col = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icons::icon(Icon::Folder, 20., c.accent))
+                            .child(div().font_weight(gpui::FontWeight::MEDIUM).truncate().child(name.clone())),
+                    )
+                    .child(div().text_size(px(13.)).text_color(c.subtle).child(format_bytes(*bytes)));
+                if let Some(n) = items {
+                    col = col.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c.muted)
+                            .child(t(l, UiKey::PreviewFolderItems).replace("{count}", &n.to_string())),
+                    );
+                }
+                col.into_any_element()
+            }
+            PreviewContent::Text { name, content, truncated, bytes, .. } => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .flex_1()
+                .min_h_0()
+                .child(div().font_weight(gpui::FontWeight::MEDIUM).truncate().child(name.clone()))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(c.muted)
+                        .child(if *truncated {
+                            format!("{} · {}", format_bytes(*bytes), t(l, UiKey::PreviewTruncated))
+                        } else {
+                            format_bytes(*bytes)
+                        }),
+                )
+                .child(
+                    div()
+                        .id("preview-text-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .p_2()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(c.hairline)
+                        .bg(c.bg)
+                        .text_size(px(12.))
+                        .line_height(relative(BODY_LINE))
+                        .text_color(c.text)
+                        .child(content.clone()),
+                )
+                .into_any_element(),
+            PreviewContent::Image { path, name, width, height, bytes } => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().font_weight(gpui::FontWeight::MEDIUM).truncate().child(name.clone()))
+                .child(
+                    div()
+                        .w_full()
+                        .max_h(px(220.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(c.hairline)
+                        .bg(c.bg)
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(img(path.clone()).max_w_full().max_h(px(220.))),
+                )
+                .when_some((*width).zip(*height), |d, (w, h)| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c.subtle)
+                            .child(format!("{}: {w} × {h} px", t(l, UiKey::PreviewDimensions))),
+                    )
+                })
+                .child(div().text_size(px(12.)).text_color(c.muted).child(format_bytes(*bytes)))
+                .into_any_element(),
+            PreviewContent::Archive { name, entries, has_more, bytes, .. } => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .flex_1()
+                .min_h_0()
+                .child(div().font_weight(gpui::FontWeight::MEDIUM).truncate().child(name.clone()))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(c.subtle)
+                        .child(format!("{} · {}", t(l, UiKey::PreviewArchiveEntries), format_bytes(*bytes))),
+                )
+                .child(
+                    div()
+                        .id("preview-archive-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(entries.iter().map(|e| {
+                            div()
+                                .text_size(px(12.))
+                                .text_color(c.text)
+                                .truncate()
+                                .child(e.clone())
+                        }))
+                        .when(*has_more, |d| {
+                            d.child(div().text_size(px(12.)).text_color(c.muted).child(t(l, UiKey::PreviewArchiveMore)))
+                        }),
+                )
+                .into_any_element(),
+            PreviewContent::Media { name, summary, bytes, .. } => {
+                let mut col = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icons::icon(Icon::Film, 18., c.accent))
+                            .child(div().font_weight(gpui::FontWeight::MEDIUM).truncate().child(name.clone())),
+                    )
+                    .child(div().text_size(px(12.)).text_color(c.muted).child(format_bytes(*bytes)));
+                if let Some(s) = summary {
+                    col = col.child(div().text_size(px(12.)).text_color(c.subtle).child(s.format.clone()));
+                    if let Some(ms) = s.duration_ms {
+                        col = col.child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(c.text)
+                                .child(format!("{}: {}", t(l, UiKey::PreviewDuration), preview::format_duration(ms))),
+                        );
+                    }
+                    if let (Some(w), Some(h)) = (s.width, s.height) {
+                        col = col.child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(c.text)
+                                .child(format!("{}: {w} × {h}", t(l, UiKey::PreviewDimensions))),
+                        );
+                    }
+                    if let Some(vc) = &s.video_codec {
+                        col = col.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(c.subtle)
+                                .child(format!("{}: {vc}", t(l, UiKey::PreviewVideoCodec))),
+                        );
+                    }
+                    if let Some(ac) = &s.audio_codec {
+                        col = col.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(c.subtle)
+                                .child(format!("{}: {ac}", t(l, UiKey::PreviewAudioCodec))),
+                        );
+                    }
+                } else {
+                    col = col.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c.muted)
+                            .child(t(l, UiKey::PreviewMediaUnknown)),
+                    );
+                }
+                col.into_any_element()
+            }
+            PreviewContent::Binary { name, bytes, .. } => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().font_weight(gpui::FontWeight::MEDIUM).truncate().child(name.clone()))
+                .child(div().text_size(px(12.)).text_color(c.muted).child(t(l, UiKey::PreviewBinary)))
+                .child(div().text_size(px(12.)).text_color(c.subtle).child(format_bytes(*bytes)))
+                .into_any_element(),
+        };
+
+        let handoffs = handoff_path.map(|(path, is_folder, ext)| {
+            let ks_keys = self.state.ks_context_actions(is_folder, ext.as_deref());
+            let mut row = div().flex().flex_wrap().gap_1().pt_2().border_t_1().border_color(c.hairline);
+            for key in ks_keys {
+                let target = path.clone();
+                let label = t(l, key);
+                row = row.child(
+                    div()
+                        .id(ElementId::Name(format!("pv-ks-{key:?}").into()))
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(c.border)
+                        .text_size(px(12.))
+                        .hover(|s| s.bg(c.raised))
+                        .cursor_pointer()
+                        .child(label)
+                        .on_click(cx.listener(move |_, _, _, _| {
+                            launch_ks_handoff(key, &target);
+                        })),
+                );
+            }
+            if is_folder && !self.state.ks_apps.agni_forge {
+                let target = path.clone();
+                row = row.child(
+                    div()
+                        .id("pv-os-term")
+                        .role(Role::Button)
+                        .aria_label(t(l, UiKey::OpenTerminalHere))
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(c.border)
+                        .text_size(px(12.))
+                        .hover(|s| s.bg(c.raised))
+                        .cursor_pointer()
+                        .child(t(l, UiKey::OpenTerminalHere))
+                        .on_click(cx.listener(move |_, _, _, _| {
+                            open_os_terminal(&target);
+                        })),
+                );
+            }
+            row
+        });
+
+        Some(
+            div()
+                .id("preview-pane")
+                .role(Role::Region)
+                .aria_label(t(l, UiKey::Preview))
+                .flex_none()
+                .w(px(300.))
+                .h_full()
+                .border_l_1()
+                .border_color(c.border)
+                .bg(c.surface)
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(c.muted)
+                                .child(t(l, UiKey::Preview)),
+                        )
+                        .child(
+                            icon_btn("preview-close", Icon::X, t(l, UiKey::Close), false, c)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.preview_open = false;
+                                    this.state.preview = PreviewContent::Empty;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(div().flex_1().min_h_0().flex().flex_col().child(content_el))
+                .children(handoffs)
+                .into_any_element(),
+        )
+    }
+
+    fn render_quick_open(&self, l: Language, c: Colors, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.state.quick_open {
+            return None;
+        }
+        let cursor = self.state.quick_cursor;
+        let rows = self.state.quick_hits.iter().enumerate().map(|(i, h)| {
+            let name = h.display_name();
+            let place = h.place.to_string_lossy().into_owned();
+            let is_on = i == cursor;
+            let target = h.path();
+            let is_folder = h.kind == Kind::Folder;
+            div()
+                .id(ElementId::Name(format!("qo-{i}").into()))
+                .role(Role::ListItem)
+                .aria_label(format!("{name}. {place}"))
+                .h(px(ROW_HEIGHT_PX))
+                .px_3()
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .when(is_on, |d| d.bg(c.sel).border_l_2().border_color(c.accent))
+                .when(!is_on, |d| d.hover(|s| s.bg(c.raised)))
+                .cursor_pointer()
+                .child(icons::icon(
+                    kind_icon_for(
+                        h.kind,
+                        is_folder,
+                        h.cloud_only,
+                        kosh_core::names::real_extension(&h.name).as_deref(),
+                    ),
+                    14.,
+                    if is_folder { c.accent } else { c.subtle },
+                ))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(div().w(px(200.)).truncate().text_size(px(12.)).text_color(c.muted).child(place))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.quick_open = false;
+                    this.state.quick_query.clear();
+                    if is_folder {
+                        this.navigate_active(target.clone(), cx);
+                    } else {
+                        open_with_os(&target);
+                        cx.notify();
+                    }
+                }))
+        });
+
+        Some(
+            div()
+                .id("quick-open-veil")
+                .role(Role::Dialog)
+                .aria_label(t(l, UiKey::QuickOpen))
+                .absolute()
+                .inset_0()
+                .bg(c.veil)
+                .flex()
+                .items_start()
+                .justify_center()
+                .pt(px(84.))
+                .child(
+                    div()
+                        .w(px(620.))
+                        .p_4()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(c.border)
+                        .bg(c.surface)
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .h(px(36.))
+                                .px_3()
+                                .rounded(px(8.))
+                                .border_2()
+                                .border_color(c.accent)
+                                .bg(c.bg)
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(icons::icon(Icon::Search, 14., c.muted))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .truncate()
+                                        .text_color(if self.state.quick_query.is_empty() {
+                                            c.muted
+                                        } else {
+                                            c.text
+                                        })
+                                        .child(if self.state.quick_query.is_empty() {
+                                            t(l, UiKey::QuickOpenPlaceholder).to_owned()
+                                        } else {
+                                            self.state.quick_query.clone()
+                                        }),
+                                )
+                                .child(div().text_size(px(12.)).text_color(c.muted).child("Esc")),
+                        )
+                        .child(
+                            div()
+                                .id("quick-open-list")
+                                .max_h(px(340.))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .when(self.state.quick_hits.is_empty(), |d| {
+                                    d.p_4().text_color(c.muted).child(t(l, UiKey::QuickOpenEmpty))
+                                })
+                                .children(rows),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
 }
 
 impl Render for KoshWindow {
@@ -2520,6 +3570,7 @@ impl Render for KoshWindow {
             .text_color(c.text)
             .font(ui_font())
             .text_size(px(14.))
+            .line_height(relative(COMPACT_LINE))
             .relative()
             .flex()
             .flex_col()
@@ -2541,8 +3592,11 @@ impl Render for KoshWindow {
             .on_action(cx.listener(Self::on_move_down))
             .on_action(cx.listener(Self::on_open_selected))
             .on_action(cx.listener(Self::on_rename))
+            .on_action(cx.listener(Self::on_undo_batch_rename))
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_delete_permanent))
+            .on_action(cx.listener(Self::on_open_quick_jump))
+            .on_action(cx.listener(Self::on_toggle_preview))
             .on_action(cx.listener(Self::on_toggle_settings))
             .on_action(cx.listener(Self::on_dismiss))
             .on_key_down(cx.listener(Self::handle_key_down))
@@ -2554,23 +3608,47 @@ impl Render for KoshWindow {
                     .min_h_0()
                     .flex()
                     .child(self.render_sidebar(l, c, cx))
-                    .child(main_area),
+                    .child(main_area)
+                    .children(self.render_preview_pane(l, c, cx)),
             )
             .child(self.render_footer(l, c))
             .children(self.render_progress_pill(l, c, cx))
             .children(self.render_context_menu(l, c, cx))
             .children(self.render_settings(l, c, cx))
+            .children(self.render_quick_open(l, c, cx))
             .children(self.render_modal(l, c, cx))
+    }
+}
+
+struct TextTooltip {
+    text: &'static str,
+    colors: Colors,
+}
+
+impl Render for TextTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(self.colors.border)
+            .bg(self.colors.surface)
+            .text_size(px(12.))
+            .line_height(relative(COMPACT_LINE))
+            .text_color(self.colors.text)
+            .child(self.text)
     }
 }
 
 fn icon_btn(
     id: &'static str,
-    glyph: &'static str,
+    which: Icon,
     label: &'static str,
     active: bool,
     c: Colors,
 ) -> Stateful<Div> {
+    let fg = if active { c.text } else { c.subtle };
     div()
         .id(id)
         .role(Role::Button)
@@ -2583,8 +3661,13 @@ fn icon_btn(
         .justify_center()
         .when(active, |d| d.bg(c.raised).text_color(c.text))
         .when(!active, |d| d.text_color(c.subtle).hover(|s| s.bg(c.raised)))
+        .focus_visible(|s| s.border_2().border_color(c.accent))
+        .tooltip(move |_, cx| {
+            let view: AnyView = cx.new(|_| TextTooltip { text: label, colors: c }).into();
+            view
+        })
         .cursor_pointer()
-        .child(glyph)
+        .child(icons::icon(which, 16., fg))
 }
 
 fn scope_pill(
@@ -2694,4 +3777,62 @@ fn open_with_os(path: &Path) {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+fn launch_ks_handoff(key: UiKey, path: &Path) {
+    let app_name = match key {
+        UiKey::OpenInKarya => "Karya Code",
+        UiKey::OpenInAgni => "Agni Forge",
+        UiKey::PlayInJaiPlayer => "JaiPlayer",
+        UiKey::ExtractPotliZip | UiKey::PackPotliZip => "Potli Zip",
+        _ => return,
+    };
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/open")
+        .args(["-a", app_name])
+        .arg(path)
+        .spawn();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let exe = PathBuf::from(local)
+                .join("Programs")
+                .join(app_name)
+                .join(format!("{app_name}.exe"));
+            if exe.exists() {
+                let _ = std::process::Command::new(exe)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .arg(path)
+                    .spawn();
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = (app_name, path);
+    }
+}
+
+fn open_os_terminal(dir: &Path) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/open")
+        .args(["-a", "Terminal"])
+        .arg(dir)
+        .spawn();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["/C", "start", "cmd.exe", "/K", "cd", "/D"])
+            .arg(dir)
+            .spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = dir;
+    }
 }

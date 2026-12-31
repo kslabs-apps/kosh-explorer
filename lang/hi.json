@@ -3,18 +3,18 @@
     "name": "कोष एक्सप्लोरर"
   },
   "nav": {
-    "quickAccess": "क्विक ऐक्सेस",
+    "quickAccess": "तुरंत खोलें",
     "drives": "ड्राइव",
     "notConnected": "जुड़ा नहीं है"
   },
   "columns": {
     "name": "नाम",
-    "size": "साइज़",
+    "size": "आकार",
     "kind": "प्रकार",
     "date": "तारीख"
   },
   "kinds": {
-    "images": "इमेज",
+    "images": "तस्वीरें",
     "films": "फ़िल्में",
     "music": "संगीत",
     "documents": "दस्तावेज़",

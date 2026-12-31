@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
+use kosh_core::batch_rename::{BatchRenameOptions, RenamePlanItem, RenameUndoBatch, plan_batch_rename};
 use kosh_core::drives::{DriveEntry, format_bytes};
 use kosh_core::fsys::{Entry, Kind, ReparseKind};
 use kosh_core::names;
@@ -17,6 +18,7 @@ use kosh_core::settings::{Language, Settings, Theme};
 use kosh_core::sort::{SortBy, SortOrder, sort_entries};
 use kosh_core::tabs::{ViewMode, WorkspaceTabs};
 
+use crate::preview::PreviewContent;
 use crate::strings::{UiKey, t};
 
 /// Precomputed row ready for zero-allocation virtualized rendering.
@@ -104,6 +106,8 @@ pub struct PaneViewData {
     pub cursor: usize,
     /// Map of folder name -> (counted bytes so far, still growing). Polish item #1.
     pub folder_sizes: HashMap<OsString, (u64, bool)>,
+    /// True when folder sizes came instantaneously from `ks-file-index` `Dir.sums` (O(1)).
+    pub indexed_sizes: bool,
     pub sizing_complete: bool,
     pub load_error: Option<String>,
     pub max_size: u64,
@@ -119,6 +123,7 @@ impl Default for PaneViewData {
             selected: HashSet::new(),
             cursor: 0,
             folder_sizes: HashMap::new(),
+            indexed_sizes: false,
             sizing_complete: true,
             load_error: None,
             max_size: 1,
@@ -139,8 +144,23 @@ impl PaneViewData {
         self.selected.clear();
         self.cursor = 0;
         self.folder_sizes.clear();
+        self.indexed_sizes = false;
         self.sizing_complete = !self.rows.iter().any(|r| r.kind == Kind::Folder);
         self.load_error = None;
+        self.recompute_totals();
+    }
+
+    /// Applies O(1) recursive folder sizes from `ks-file-index` `Dir.sums` immediately (WizTree mode).
+    pub fn apply_indexed_folder_sizes(&mut self, sums: Vec<(OsString, u64)>) {
+        self.folder_sizes.clear();
+        for (name, bytes) in sums {
+            self.folder_sizes.insert(name, (bytes, false));
+        }
+        self.indexed_sizes = true;
+        self.sizing_complete = true;
+        if self.sort.by == SortBy::Size && !self.rows.is_empty() {
+            sort_row_data(&mut self.rows, self.sort, &self.folder_sizes);
+        }
         self.recompute_totals();
     }
 
@@ -196,6 +216,31 @@ impl PaneViewData {
             self.selected.insert(index);
             self.cursor = index;
         }
+    }
+
+    pub fn toggle_select(&mut self, index: usize) {
+        if index >= self.rows.len() {
+            return;
+        }
+        if !self.selected.remove(&index) {
+            self.selected.insert(index);
+        }
+        self.cursor = index;
+    }
+
+    pub fn select_range_to(&mut self, index: usize) {
+        if index >= self.rows.len() {
+            return;
+        }
+        let (lo, hi) = if self.cursor <= index {
+            (self.cursor, index)
+        } else {
+            (index, self.cursor)
+        };
+        for i in lo..=hi {
+            self.selected.insert(i);
+        }
+        self.cursor = index;
     }
 
     pub fn move_cursor(&mut self, delta: isize) {
@@ -337,10 +382,39 @@ pub enum PromptKind {
     Rename { source: PathBuf, original: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchField {
+    Find,
+    Replace,
+    Prefix,
+    Suffix,
+    StartNumber,
+}
+
+impl BatchField {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Find => Self::Replace,
+            Self::Replace => Self::Prefix,
+            Self::Prefix => Self::Suffix,
+            Self::Suffix => Self::StartNumber,
+            Self::StartNumber => Self::Find,
+        }
+    }
+}
+
 pub enum ModalState {
     Prompt {
         kind: PromptKind,
         value: String,
+    },
+    BatchRename {
+        sources: Vec<PathBuf>,
+        existing_names: HashSet<OsString>,
+        opts: BatchRenameOptions,
+        start_text: String,
+        active_field: BatchField,
+        plan: Vec<RenamePlanItem>,
     },
     Question {
         question: Question,
@@ -361,6 +435,37 @@ pub enum ModalAction {
 }
 
 impl ModalState {
+    pub fn batch_rename(sources: Vec<PathBuf>, existing_names: HashSet<OsString>) -> Self {
+        let opts = BatchRenameOptions::default();
+        let plan = plan_batch_rename(
+            &sources,
+            &opts,
+            cfg!(windows),
+            cfg!(any(target_os = "macos", windows)),
+            Some(&existing_names),
+        );
+        Self::BatchRename {
+            sources,
+            existing_names,
+            opts,
+            start_text: "1".into(),
+            active_field: BatchField::Find,
+            plan,
+        }
+    }
+
+    pub fn recompute_batch_plan(&mut self) {
+        if let Self::BatchRename { sources, existing_names, opts, start_text, plan, .. } = self {
+            opts.start_number = start_text.trim().parse::<u32>().unwrap_or(1);
+            *plan = plan_batch_rename(
+                sources,
+                opts,
+                cfg!(windows),
+                cfg!(any(target_os = "macos", windows)),
+                Some(existing_names),
+            );
+        }
+    }
     pub fn from_question(question: Question, responder: Option<Sender<Answer>>) -> Self {
         let focused_action = match &question {
             Question::Conflict { .. } => ModalAction::KeepBoth,
@@ -432,6 +537,13 @@ pub struct ExplorerState {
     pub search_filter: SearchFilter,
     pub search_hits: Vec<SearchHit>,
     pub search_running: bool,
+    pub quick_open: bool,
+    pub quick_query: String,
+    pub quick_hits: Vec<SearchHit>,
+    pub quick_cursor: usize,
+    pub preview_open: bool,
+    pub preview: PreviewContent,
+    pub undo_stack: Vec<RenameUndoBatch>,
     pub path_editing: bool,
     pub path_input: String,
     pub settings_open: bool,
@@ -486,6 +598,13 @@ impl ExplorerState {
             search_filter: SearchFilter::All,
             search_hits: Vec::new(),
             search_running: false,
+            quick_open: false,
+            quick_query: String::new(),
+            quick_hits: Vec::new(),
+            quick_cursor: 0,
+            preview_open: false,
+            preview: PreviewContent::Empty,
+            undo_stack: Vec::new(),
             path_editing: false,
             path_input: initial_dir.to_string_lossy().into_owned(),
             settings_open: false,
@@ -620,7 +739,18 @@ impl ExplorerState {
     /// Context menu labels for KS Labs apps (only entries for installed apps appear).
     pub fn ks_context_actions(&self, is_folder: bool, ext: Option<&str>) -> Vec<UiKey> {
         let mut out = Vec::new();
-        if is_folder && self.ks_apps.karya_code {
+        if self.ks_apps.karya_code
+            && (is_folder
+                || matches!(
+                    ext,
+                    Some(
+                        "rs" | "kt" | "kts" | "java" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "py"
+                            | "go" | "c" | "cc" | "cpp" | "h" | "hpp" | "m" | "mm" | "swift"
+                            | "sh" | "ps1" | "toml" | "json" | "yaml" | "yml" | "xml" | "html"
+                            | "css" | "md" | "txt"
+                    )
+                ))
+        {
             out.push(UiKey::OpenInKarya);
         }
         if is_folder && self.ks_apps.agni_forge {
@@ -628,7 +758,13 @@ impl ExplorerState {
         }
         if !is_folder
             && self.ks_apps.jaiplayer
-            && matches!(ext, Some("mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v"))
+            && matches!(
+                ext,
+                Some(
+                    "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "mp3" | "flac" | "wav"
+                        | "aac" | "m4a" | "ogg" | "opus"
+                )
+            )
         {
             out.push(UiKey::PlayInJaiPlayer);
         }

@@ -15,6 +15,6 @@ ks-file-index = { git = "https://github.com/kslabs-apps/ks-core", tag = "v0.41.2
 [profile.release]
 opt-level = 3
 lto = "thin"
-codegen-units = 16
+codegen-units = 1
 strip = "symbols"
 panic = "abort"

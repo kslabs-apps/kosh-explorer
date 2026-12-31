@@ -116,19 +116,19 @@ fn en(key: Key) -> &'static str {
     }
 }
 
-/// Verified against KS-Suite `lang/hindi-terms.json`:
-/// `इमेज` (not छवियाँ), `फ़ोल्डर`, `फ़ाइल`, `खोजें`, `रद्द करें`, `डिलीट करें`, `साइज़`, `तारीख`, `रोकें`, `फिर शुरू करें`.
+/// Everyday Hindi matching DESIGN.md §7 (Spec 83 §4.3):
+/// `तुरंत खोलें`, `आकार`, `तस्वीरें`, `फ़ोल्डर`, `फ़ाइल`, `खोजें`, `रद्द करें`, `डिलीट करें`, `तारीख`, `रोकें`, `फिर शुरू करें`.
 fn hi(key: Key) -> &'static str {
     match key {
         Key::AppName => "कोष एक्सप्लोरर",
-        Key::QuickAccess => "क्विक ऐक्सेस",
+        Key::QuickAccess => "तुरंत खोलें",
         Key::Drives => "ड्राइव",
         Key::NotConnected => "जुड़ा नहीं है",
         Key::ColName => "नाम",
-        Key::ColSize => "साइज़",
+        Key::ColSize => "आकार",
         Key::ColKind => "प्रकार",
         Key::ColDate => "तारीख",
-        Key::KindImages => "इमेज",
+        Key::KindImages => "तस्वीरें",
         Key::KindFilms => "फ़िल्में",
         Key::KindMusic => "संगीत",
         Key::KindDocuments => "दस्तावेज़",
@@ -178,8 +178,9 @@ mod tests {
 
     #[test]
     fn hindi_matches_ks_suite_glossary() {
-        assert_eq!(tr(Language::Hindi, Key::KindImages), "इमेज");
-        assert_eq!(tr(Language::Hindi, Key::ColSize), "साइज़");
+        assert_eq!(tr(Language::Hindi, Key::QuickAccess), "तुरंत खोलें");
+        assert_eq!(tr(Language::Hindi, Key::KindImages), "तस्वीरें");
+        assert_eq!(tr(Language::Hindi, Key::ColSize), "आकार");
         assert_eq!(tr(Language::Hindi, Key::ColDate), "तारीख");
         assert_eq!(tr(Language::Hindi, Key::Cancel), "रद्द करें");
         assert_eq!(tr(Language::Hindi, Key::KindFolder), "फ़ोल्डर");

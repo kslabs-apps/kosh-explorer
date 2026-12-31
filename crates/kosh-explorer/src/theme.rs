@@ -4,7 +4,9 @@
 use gpui::{Font, FontFallbacks, Hsla, font, rgb};
 use kosh_core::settings::Theme;
 
-pub const ROW_HEIGHT_PX: f32 = 32.0;
+pub const ROW_HEIGHT_PX: f32 = 34.0;
+pub const COMPACT_LINE: f32 = 1.40;
+pub const BODY_LINE: f32 = 1.55;
 pub const HEADER_HEIGHT_PX: f32 = 32.0;
 pub const SIDEBAR_WIDTH_PX: f32 = 216.0;
 pub const TABBAR_HEIGHT_PX: f32 = 40.0;

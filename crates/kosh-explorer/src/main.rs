@@ -25,6 +25,10 @@ fn initial_dir() -> PathBuf {
 fn main() {
     let start_dir = initial_dir();
     let cfg_path = settings_path();
+    let finder = std::env::var_os("KOSH_INDEX_DIR")
+        .map(PathBuf::from)
+        .and_then(|dir| kosh_platform::FileIndexFinder::open(&dir).ok())
+        .map(std::sync::Arc::new);
     let settings = cfg_path
         .as_ref()
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -46,10 +50,11 @@ fn main() {
         let cfg = cfg_path.clone();
         let dir = start_dir.clone();
         let s = settings.clone();
+        let idx = finder.clone();
         cx.spawn(async move |cx| {
             let opened = cx.update(|cx| {
                 cx.open_window(opts, move |window, cx| {
-                    cx.new(|cx| KoshWindow::new(dir, s, cfg, window, cx))
+                    cx.new(|cx| KoshWindow::new_with_finder(dir, s, cfg, idx, window, cx))
                 })
             });
             let _ = opened.await;

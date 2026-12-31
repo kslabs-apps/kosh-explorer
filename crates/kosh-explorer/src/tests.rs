@@ -47,12 +47,17 @@ fn en_hi_strings_have_complete_parity_and_fixed_disk_full_typo() {
         tc(Language::Hindi, CoreKey::DiskFullError),
         "चुने हुए ड्राइव में पर्याप्त जगह नहीं है।"
     );
-    assert_eq!(tc(Language::Hindi, CoreKey::KindImages), "इमेज");
+    assert_eq!(tc(Language::Hindi, CoreKey::QuickAccess), "तुरंत खोलें");
+    assert_eq!(tc(Language::Hindi, CoreKey::ColSize), "आकार");
+    assert_eq!(tc(Language::Hindi, CoreKey::KindImages), "तस्वीरें");
     assert_eq!(tc(Language::Hindi, CoreKey::ScopeThisFolder), "इस फ़ोल्डर में");
     assert_eq!(tc(Language::Hindi, CoreKey::ScopeEverywhere), "हर जगह");
 
-    // Verify lang/hi.json matches fixed diskFull wording too.
+    // Verify lang/hi.json matches natural Hindi wording & fixed diskFull wording.
     let hi_json = include_str!("../../../lang/hi.json");
+    assert!(hi_json.contains("\"तुरंत खोलें\""));
+    assert!(hi_json.contains("\"आकार\""));
+    assert!(hi_json.contains("\"तस्वीरें\""));
     assert!(
         hi_json.contains("चुने हुए ड्राइव में पर्याप्त जगह नहीं है।"),
         "lang/hi.json missing fixed diskFull wording"
@@ -299,4 +304,48 @@ fn keyboard_navigation_tabs_split_search_and_type_to_jump(cx: &mut TestAppContex
         view.read_with(cx, |v, _| v.state.left_data.rows[0].display_name.clone()),
         "zebra.txt"
     );
+
+    // Quick-open palette (Cmd/Ctrl+P) & Space Quick-Preview toggle cleanly.
+    cx.simulate_keystrokes(&format!("{mod_key}-p"));
+    assert!(view.read_with(cx, |v, _| v.state.quick_open));
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |v, _| !v.state.quick_open));
+
+    cx.simulate_keystrokes("space");
+    assert!(view.read_with(cx, |v, _| v.state.preview_open));
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |v, _| !v.state.preview_open));
+}
+
+#[test]
+fn indexed_folder_sizes_apply_instantly_and_typography_constants_meet_hindi_floor() {
+    use crate::theme::{BODY_LINE, COMPACT_LINE, ROW_HEIGHT_PX};
+    const {
+        assert!(COMPACT_LINE >= 1.40);
+        assert!(BODY_LINE >= 1.55);
+        assert!(ROW_HEIGHT_PX >= 34.0);
+    }
+
+    let mut state = ExplorerState::new(PathBuf::from("/aiDevTest/indexed"), Settings::default());
+    state.left_data.set_entries(
+        PathBuf::from("/aiDevTest/indexed"),
+        vec![
+            fake_entry("Videos", Kind::Folder, 0, 10),
+            fake_entry("notes.txt", Kind::File, 100, 11),
+        ],
+        state.settings.sort,
+        false,
+    );
+    assert!(!state.left_data.sizing_complete);
+    state
+        .left_data
+        .apply_indexed_folder_sizes(vec![(OsString::from("Videos"), 1_048_576)]);
+    assert!(state.left_data.indexed_sizes);
+    assert!(state.left_data.sizing_complete);
+    assert_eq!(
+        state.left_data.effective_size(&state.left_data.rows[0]),
+        (1_048_576, false)
+    );
+    assert_eq!(state.left_data.max_size, 1_048_576);
+    assert_eq!(state.left_data.total_size, 1_048_676);
 }
