@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! Real macOS filesystem F1–F18 safety suite strictly inside `~/aiDevTest/kosh-real-fs/`.
 //!
 //! Every test cleans up strictly its own temporary directory (and, for the Trash test, strictly
