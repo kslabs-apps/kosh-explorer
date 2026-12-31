@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use gpui::{AppContext, Bounds, QuitMode, Size, TitlebarOptions, WindowBounds, WindowOptions, px};
 use kosh_core::settings::Settings;
+use kosh_explorer::updates;
 use kosh_explorer::window::{KoshWindow, bind_keys, settings_path};
 
 fn initial_dir() -> PathBuf {
@@ -23,8 +24,14 @@ fn initial_dir() -> PathBuf {
 }
 
 fn main() {
+    updates::on_start();
     let start_dir = initial_dir();
     let cfg_path = settings_path();
+    if let Some(dir) = cfg_path.as_ref().and_then(|p| p.parent())
+        && !updates::is_dev_build(updates::VERSION)
+    {
+        updates::cleanup_old_downloads(&dir.join("updates"), updates::VERSION);
+    }
     let finder = std::env::var_os("KOSH_INDEX_DIR")
         .map(PathBuf::from)
         .and_then(|dir| kosh_platform::FileIndexFinder::open(&dir).ok())
@@ -58,6 +65,7 @@ fn main() {
                 })
             });
             let _ = opened.await;
+            let _ = updates::confirm_startup();
             cx.update(|cx| cx.activate(true));
         })
         .detach();

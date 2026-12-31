@@ -776,3 +776,11 @@ fn unknown_reparse_skipped_and_unreadable_entries_reported() {
     assert!(fs.inner.exists("/c/src"), "source folder with unreadable/untouchable entries must not be deleted");
     assert!(fs.inner.exists("/c/src/mystery"));
 }
+
+// issue: KE-001
+#[test]
+fn ke_001_windows_extended_path_normalizes_forward_slashes() {
+    assert_eq!(names::windows_extended_path(r"C:\Work/sub\file.txt"), r"\\?\C:\Work\sub\file.txt");
+    assert_eq!(names::windows_extended_path(r"\\?\C:\Work/sub"), r"\\?\C:\Work\sub");
+    assert_eq!(names::windows_extended_path(r"\\server\share/dir"), r"\\?\UNC\server\share\dir");
+}

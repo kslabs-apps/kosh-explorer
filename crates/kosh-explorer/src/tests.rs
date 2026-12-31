@@ -48,7 +48,7 @@ fn en_hi_strings_have_complete_parity_and_fixed_disk_full_typo() {
         "चुने हुए ड्राइव में पर्याप्त जगह नहीं है।"
     );
     assert_eq!(tc(Language::Hindi, CoreKey::QuickAccess), "तुरंत खोलें");
-    assert_eq!(tc(Language::Hindi, CoreKey::ColSize), "आकार");
+    assert_eq!(tc(Language::Hindi, CoreKey::ColSize), "साइज़");
     assert_eq!(tc(Language::Hindi, CoreKey::KindImages), "तस्वीरें");
     assert_eq!(tc(Language::Hindi, CoreKey::ScopeThisFolder), "इस फ़ोल्डर में");
     assert_eq!(tc(Language::Hindi, CoreKey::ScopeEverywhere), "हर जगह");
@@ -56,7 +56,7 @@ fn en_hi_strings_have_complete_parity_and_fixed_disk_full_typo() {
     // Verify lang/hi.json matches natural Hindi wording & fixed diskFull wording.
     let hi_json = include_str!("../../../lang/hi.json");
     assert!(hi_json.contains("\"तुरंत खोलें\""));
-    assert!(hi_json.contains("\"आकार\""));
+    assert!(hi_json.contains("\"साइज़\""));
     assert!(hi_json.contains("\"तस्वीरें\""));
     assert!(
         hi_json.contains("चुने हुए ड्राइव में पर्याप्त जगह नहीं है।"),

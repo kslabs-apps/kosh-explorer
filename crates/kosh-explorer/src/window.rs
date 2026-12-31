@@ -3114,6 +3114,29 @@ impl KoshWindow {
                         cx.notify();
                     })),
                 )
+                .child(
+                    toggle_row(
+                        "setting-auto-updates",
+                        t(l, UiKey::SettingsAutoUpdates),
+                        s.auto_check_updates,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.settings.auto_check_updates =
+                            !this.state.settings.auto_check_updates;
+                        this.save_settings();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    div()
+                        .pt_2()
+                        .text_size(px(12.))
+                        .text_color(c.muted)
+                        .child(
+                            t(l, UiKey::SettingsVersion)
+                                .replace("{version}", crate::updates::VERSION),
+                        ),
+                )
                 .into_any_element(),
         )
     }
