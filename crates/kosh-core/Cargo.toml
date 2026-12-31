@@ -7,5 +7,7 @@ license.workspace = true
 description = "Kosh Explorer without a window: file operations, order, tabs, search words, settings, journal, texts"
 
 [dependencies]
-ks-utility.workspace = true
 unicode-segmentation = "1.10"
+
+[dev-dependencies]
+ks-utility.workspace = true

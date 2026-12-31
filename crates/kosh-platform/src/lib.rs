@@ -15,7 +15,9 @@ use ks_utility::sha256::Sha256;
 mod unix;
 #[cfg(windows)]
 mod windows;
+mod finder;
 
+pub use finder::FileIndexFinder;
 #[cfg(unix)]
 pub use unix::{RealFs, is_macos_nocache_supported, list_drives};
 #[cfg(target_os = "macos")]
