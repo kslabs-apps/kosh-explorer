@@ -123,14 +123,15 @@ pub fn real_extension(name: &OsStr) -> Option<String> {
 }
 
 /// Converts a Windows path to extended-length `\\?\` or `\\?\UNC\` form so paths >260 chars work (F17).
+/// Normalizes `/` to `\` because the Win32 `\\?\` prefix disables path normalization.
 pub fn windows_extended_path(path: &str) -> String {
     if path.starts_with(r"\\?\") || path.starts_with(r"\\.\") {
-        return path.to_owned();
+        return path.replace('/', r"\");
     }
     if let Some(unc) = path.strip_prefix(r"\\") {
-        format!(r"\\?\UNC\{unc}")
+        format!(r"\\?\UNC\{}", unc.replace('/', r"\"))
     } else if path.len() >= 2 && path.as_bytes()[1] == b':' {
-        format!(r"\\?\{path}")
+        format!(r"\\?\{}", path.replace('/', r"\"))
     } else {
         path.to_owned()
     }
@@ -248,8 +249,11 @@ mod tests {
     #[test]
     fn windows_extended_paths_f17() {
         assert_eq!(windows_extended_path(r"C:\Work\file.txt"), r"\\?\C:\Work\file.txt");
+        assert_eq!(windows_extended_path(r"C:\Work/sub\file.txt"), r"\\?\C:\Work\sub\file.txt"); // issue: KE-001
         assert_eq!(windows_extended_path(r"\\?\C:\Work"), r"\\?\C:\Work");
+        assert_eq!(windows_extended_path(r"\\?\C:\Work/sub"), r"\\?\C:\Work\sub"); // issue: KE-001
         assert_eq!(windows_extended_path(r"\\server\share\dir"), r"\\?\UNC\server\share\dir");
+        assert_eq!(windows_extended_path(r"\\server\share/dir"), r"\\?\UNC\server\share\dir"); // issue: KE-001
         assert_eq!(strip_windows_extended(r"\\?\UNC\server\share"), r"\\server\share");
         assert_eq!(strip_windows_extended(r"\\?\C:\Work"), r"C:\Work");
     }
