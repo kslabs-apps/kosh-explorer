@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-31
+## [0.1.0] - 2027-01-01
 
 ### Added
+- **Kosh Kagaz offline receipt/PDF indexer:** indexes receipts and PDFs completely offline with fast search and CSV export.
+- **Optional read-only Tailscale peer picker:** browse and pick Tailscale peers when Tailscale is connected (read-only and off by default).
 - **GPUI ledger window (`kosh-explorer`):** dual-pane view (`F3`/`F5`/`F6`), tabs (`Cmd/Ctrl+T`, `Cmd/Ctrl+W`, `Ctrl+Tab`), List and Column views, virtualized rows tested for 100k items, custom vector icons, Light/Dark themes, and full EN/HI UI strings with Devanagari-safe line heights.
 - **Safety-first file engine (`kosh-core`):** `#![forbid(unsafe_code)]` engine honoring all F1–F18 rules, atomic temp writes, SHA-256 cross-drive verification via `ks-utility`, bidi display safety, conflict/read-only/permanent-delete modals defaulting to the safe button, and a fixed-code-only failure journal (zero paths/names, 15-day / 5 MB cap).
 - **Platform layer (`kosh-platform`) and Windows helper (`kosh-shell`):** macOS APFS `clonefile(2)` (`CLONE_NOFOLLOW`) zero-copy fast path with `EPERM`/`EXDEV`/`EINVAL`/`ENOTSUP`/`ENOSYS` streaming fallback, `F_NOCACHE`, `SF_DATALESS`, `(dev, ino)` identity, Trash helper, Windows extended `\\?\` paths and hidden-console Recycle Bin helper.
