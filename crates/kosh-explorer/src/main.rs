@@ -34,6 +34,7 @@ fn main() {
     }
     let finder = std::env::var_os("KOSH_INDEX_DIR")
         .map(PathBuf::from)
+        .or_else(|| cfg_path.as_ref().and_then(|p| p.parent()).map(|d| d.join("index")))
         .and_then(|dir| kosh_platform::FileIndexFinder::open(&dir).ok())
         .map(std::sync::Arc::new);
     let settings = cfg_path

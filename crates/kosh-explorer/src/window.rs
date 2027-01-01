@@ -122,6 +122,14 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+pub fn settings_dir_name(version: &str) -> String {
+    if crate::updates::is_dev_build(version) {
+        format!("{}.dev", crate::updates::APP_ID)
+    } else {
+        crate::updates::APP_ID.to_owned()
+    }
+}
+
 pub fn settings_path() -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
@@ -130,7 +138,7 @@ pub fn settings_path() -> Option<PathBuf> {
     } else {
         std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
     }?;
-    Some(base.join("com.ks.koshexplorer.dev").join("settings.cfg"))
+    Some(base.join(settings_dir_name(crate::updates::VERSION)).join("settings.cfg"))
 }
 
 pub struct KoshWindow {
