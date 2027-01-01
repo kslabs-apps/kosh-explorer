@@ -36,7 +36,7 @@
     <!-- Files in a person's own folders need a registry value as the mark that they are there. -->
     <DirectoryRef Id="ProgramFolder">
       <Component Id="Program" Guid="$(var.Component)" Win64="yes">
-        <File Id="Program.exe" Name="kosh.exe" Source="target\release\kosh.exe" />
+        <File Id="Program.exe" Name="$(var.Name).exe" Source="target\release\kosh.exe" />
         <File Id="Shell.exe" Name="kosh-shell.exe" Source="target\release\kosh-shell.exe" />
         <File Id="License.txt" Name="LICENSE.txt" Source="LICENSE" />
         <File Id="Notices.txt" Name="THIRD-PARTY-LICENSES.txt" Source="target\msi\notices.txt" />

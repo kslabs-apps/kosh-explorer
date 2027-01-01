@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2027-01-01
+
+### Fixed
+- Windows MSI now installs the main GUI binary as `Kosh Explorer.exe` (alongside `kosh-shell.exe`) so installers and verifiers launch the desktop window rather than the stdin Recycle Bin helper.
+
 ## [0.1.0] - 2027-01-01
 
 ### Added
