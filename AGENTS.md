@@ -4,11 +4,12 @@ A very fast file manager for Windows and macOS (`com.ks.koshexplorer`, class A, 
 Read `specs/index.md` first. The plan is page 69 in `ks-suite-private/neon-specs/`.
 
 ## Where things are
+- `crates/kosh-explorer/src/`: the `gpui` window (`dev` feature for DEV builds). It never waits for a disk.
 - `crates/kosh-core/`: file operations, order, tabs, search words, settings, journal, texts. No window and `#![forbid(unsafe_code)]`.
 - `crates/kosh-platform/`: the only crate with system calls. Every `unsafe` block says why it is right.
 - `crates/kosh-shell/`: a program of its own on Windows for everything that loads other makers' DLLs.
-- `src/`: the window. It never waits for a disk.
-- `lang/`, `desktop/`, `scripts/`, `specs/`.
+- `lang/`, `desktop/`, `scripts/` (`licences.mjs`, `set-version.mjs`, `release-notes.mjs`, `make-icons.sh`), `specs/`.
+- `ks-core`: `ks-utility` and `ks-file-index` pinned at `v0.42.1`.
 
 ## Commands (always through `../KS-Suite/scripts/quiet-build.sh`)
 - `cargo test --workspace` · `cargo clippy --workspace --all-targets -- -D warnings`

@@ -1,12 +1,5 @@
-<!-- ks-suite:managed:start -->
-<!-- Auto-synced from KS-Suite. Read ../AGENTS.md + .claude/targets.json for universal rules and target workers for ks-explorer. -->
-<!-- Wrap builds with ../scripts/quiet-build.sh (16 GB RAM build lock) and keep tests XML/ARIA-first. -->
-<!-- ks-suite:managed:end -->
-
 # ks-explorer
 
-Kosh Explorer. Package/Bundle ID: `com.ks.koshexplorer`. Class A.
-- Stack: `rust-native` (macos, windows)
-- Specs: `specs/index.md`, issue prefix `KE`
-
-@AGENTS.md
+Read `AGENTS.md` and `specs/index.md` for all repo rules, invariants, module layout, and commands.
+Suite-wide rules live in `../AGENTS.md`.
+Use `graphify query` before raw searches when `graphify-out/graph.json` exists.
