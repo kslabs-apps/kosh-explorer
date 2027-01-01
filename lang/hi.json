@@ -56,5 +56,18 @@
   "updates.install": "डाउनलोड करके इंस्टॉल करें",
   "updates.downloading": "वर्ज़न {version} डाउनलोड और जांचा जा रहा है…",
   "updates.installing": "अपडेट इंस्टॉल हो रहा है। Kosh Explorer बंद होकर फिर से खुलेगा।",
-  "updates.installFailed": "अपडेट इंस्टॉल नहीं हो सका। कुछ नहीं बदला गया; फिर से कोशिश करें।"
+  "updates.installFailed": "अपडेट इंस्टॉल नहीं हो सका। कुछ नहीं बदला गया; फिर से कोशिश करें।",
+  "settings.tailscalePeerPicker": "Tailscale पीयर पिकर (सिर्फ़ देखें)",
+  "kagaz.title": "कोष कागज़",
+  "kagaz.watchFolder": "रसीद और PDF के लिए फ़ोल्डर चुनें",
+  "kagaz.indexNow": "अभी इंडेक्स करें",
+  "kagaz.searchPlaceholder": "रसीद, तारीख, दुकान खोजें…",
+  "kagaz.exportCsv": "CSV एक्सपोर्ट करें",
+  "kagaz.empty": "अभी कोई दस्तावेज़ इंडेक्स नहीं है।",
+  "kagaz.indexedCount": "{count} दस्तावेज़ इंडेक्स किए गए",
+  "kagaz.noOcrBackend": "इस सिस्टम पर OCR उपलब्ध नहीं है; टेक्स्ट PDF फिर भी इंडेक्स होते हैं।",
+  "tailscale.title": "Tailscale पीयर",
+  "tailscale.unavailable": "Tailscale इंस्टॉल नहीं है या कोई पीयर उपलब्ध नहीं है।",
+  "tailscale.online": "ऑनलाइन",
+  "tailscale.offline": "ऑफ़लाइन"
 }

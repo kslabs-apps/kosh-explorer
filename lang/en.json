@@ -56,5 +56,18 @@
   "updates.install": "Download and install",
   "updates.downloading": "Downloading and verifying version {version}…",
   "updates.installing": "Installing the update. Kosh Explorer will close and open again.",
-  "updates.installFailed": "The update could not be installed. Nothing was changed; try again."
+  "updates.installFailed": "The update could not be installed. Nothing was changed; try again.",
+  "settings.tailscalePeerPicker": "Tailscale peer picker (read-only)",
+  "kagaz.title": "Kosh Kagaz",
+  "kagaz.watchFolder": "Watch folder for receipts and PDFs",
+  "kagaz.indexNow": "Index now",
+  "kagaz.searchPlaceholder": "Search receipts, dates, merchants…",
+  "kagaz.exportCsv": "Export CSV",
+  "kagaz.empty": "No indexed documents yet.",
+  "kagaz.indexedCount": "{count} document(s) indexed",
+  "kagaz.noOcrBackend": "OCR is not available on this system; text PDFs are still indexed.",
+  "tailscale.title": "Tailscale peers",
+  "tailscale.unavailable": "Tailscale is not installed or no peers are available.",
+  "tailscale.online": "Online",
+  "tailscale.offline": "Offline"
 }
