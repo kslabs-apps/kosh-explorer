@@ -1,14 +1,14 @@
 {
   "name": "Kosh Explorer",
   "group": "desktop",
-  "icon": "box",
+  "icon": "folderSearch",
   "platforms": [
     "macos",
     "windows"
   ],
   "stack": "Rust · gpui",
   "tagline": {
-    "en": "Kosh Explorer (offline, privacy-first).",
-    "hi": "Kosh Explorer (ऑफ़लाइन और प्राइवेसी-प्रथम)।"
+    "en": "Fast dual-pane native file manager with instant search and offline receipt indexing.",
+    "hi": "तुरंत खोज और ऑफ़लाइन रसीद इंडेक्सिंग वाला तेज़, डुअल-पेन फ़ाइल मैनेजर।"
   }
 }
