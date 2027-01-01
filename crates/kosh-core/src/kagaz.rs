@@ -339,13 +339,19 @@ pub fn opaque_doc_id(path: &Path) -> String {
     format!("kgz-{h:016x}")
 }
 
-/// RFC 4180 field encoder: quotes fields containing commas, quotes, CR, or LF.
+/// RFC 4180 field encoder with spreadsheet formula-injection neutralization for text fields.
+/// Numeric columns (`amount_paise`, `line_items_count`) are formatted directly without this helper.
 fn csv_field(value: &str) -> String {
-    if value.contains([',', '"', '\r', '\n']) {
-        let escaped = value.replace('"', "\"\"");
-        format!("\"{escaped}\"")
+    let safe = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
     } else {
         value.to_owned()
+    };
+    if safe.contains([',', '"', '\r', '\n']) {
+        let escaped = safe.replace('"', "\"\"");
+        format!("\"{escaped}\"")
+    } else {
+        safe
     }
 }
 
@@ -420,6 +426,10 @@ fn collapse_spaces(s: &str) -> String {
 fn split_table_row(line: &str) -> Option<Vec<String>> {
     // Already a Markdown separator row like `| --- | --- |`.
     if line.starts_with('|') && line.ends_with('|') && line.contains("---") {
+        return None;
+    }
+    let low = line.to_ascii_lowercase();
+    if low.starts_with("merchant:") || low.starts_with("vendor:") {
         return None;
     }
     if line.contains('\t') {
@@ -1088,5 +1098,43 @@ mod tests {
         assert!(csv.contains(",6000,INR,groceries,receipt,"));
         assert!(csv.contains("\"fresh,mart.pdf\""));
         assert!(!csv.contains("/receipts"));
+    }
+
+    #[test]
+    fn csv_export_neutralizes_formula_injection_and_keeps_numeric_amounts_raw() {
+        // Direct encoder checks cover control-char prefixes as well as formula starters.
+        assert_eq!(csv_field("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
+        assert_eq!(csv_field("+1+1"), "'+1+1");
+        assert_eq!(csv_field("-2+3"), "'-2+3");
+        assert_eq!(csv_field("@SUM(A1)"), "'@SUM(A1)");
+        assert_eq!(csv_field("\tleadtab"), "'\tleadtab");
+        assert_eq!(csv_field("\rleadcr"), "\"'\rleadcr\"");
+        assert_eq!(csv_field("=a,\"b\""), "\"'=a,\"\"b\"\"\"");
+        assert_eq!(csv_field("Fresh Mart"), "Fresh Mart");
+
+        // End-to-end receipt export neutralizes OCR merchant and source_name while keeping integer paise raw.
+        let mut idx = KagazIndex::new();
+        idx.insert_text(
+            "kgz-f0".into(),
+            PathBuf::from("/receipts"),
+            OsString::from("=evil.pdf"),
+            128,
+            200,
+            "Merchant: =CMD|' /C calc'!A0\nDate: 2026-12-25\nTotal: -₹25.00",
+        );
+        idx.insert_text(
+            "kgz-f1".into(),
+            PathBuf::from("/receipts"),
+            OsString::from("+bad,file.pdf"),
+            128,
+            201,
+            "Merchant: @SUM(A1)\nDate: 2026-12-25\nTotal: ₹50.00",
+        );
+        let csv = idx.export_csv();
+        assert!(csv.contains("'=CMD|' /C calc'!A0"));
+        assert!(csv.contains("'=evil.pdf"));
+        assert!(csv.contains("'@SUM(A1)"));
+        assert!(csv.contains("\"'+bad,file.pdf\""));
+        assert!(csv.contains(",-2500,INR,"));
     }
 }
