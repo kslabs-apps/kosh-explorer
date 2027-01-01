@@ -3236,6 +3236,19 @@ impl KoshWindow {
                         cx.notify();
                     })),
                 )
+                .child(
+                    toggle_row(
+                        "setting-tailscale-picker",
+                        t(l, UiKey::SettingsTailscalePeerPicker),
+                        s.tailscale_peer_picker,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.settings.tailscale_peer_picker =
+                            !this.state.settings.tailscale_peer_picker;
+                        this.save_settings();
+                        cx.notify();
+                    })),
+                )
                 .child(self.render_update_row(l, c, cx))
                 .child(
                     div()

@@ -29,6 +29,7 @@ pub struct Settings {
     pub global_hotkey: bool,
     pub journal_enabled: bool,
     pub auto_check_updates: bool,
+    pub tailscale_peer_picker: bool,
     pub last_update_success: Option<u64>,
     pub last_update_attempt: Option<u64>,
     pub update_etag: Option<String>,
@@ -48,6 +49,7 @@ impl Default for Settings {
             global_hotkey: false,
             journal_enabled: true,
             auto_check_updates: false,
+            tailscale_peer_picker: false,
             last_update_success: None,
             last_update_attempt: None,
             update_etag: None,
@@ -98,6 +100,7 @@ impl Settings {
         out.push_str(&format!("global_hotkey={}\n", self.global_hotkey));
         out.push_str(&format!("journal_enabled={}\n", self.journal_enabled));
         out.push_str(&format!("auto_check_updates={}\n", self.auto_check_updates));
+        out.push_str(&format!("tailscale_peer_picker={}\n", self.tailscale_peer_picker));
         if let Some(t) = self.last_update_success {
             out.push_str(&format!("last_update_success={t}\n"));
         }
@@ -170,6 +173,7 @@ impl Settings {
                 "global_hotkey" => s.global_hotkey = v.trim() == "true",
                 "journal_enabled" => s.journal_enabled = v.trim() != "false",
                 "auto_check_updates" => s.auto_check_updates = v.trim() == "true",
+                "tailscale_peer_picker" => s.tailscale_peer_picker = v.trim() == "true",
                 "last_update_success" => s.last_update_success = v.trim().parse::<u64>().ok(),
                 "last_update_attempt" => s.last_update_attempt = v.trim().parse::<u64>().ok(),
                 "update_etag" if !v.trim().is_empty() => s.update_etag = Some(v.trim().to_owned()),
@@ -198,6 +202,7 @@ mod tests {
             sort: SortOrder { by: SortBy::Size, descending: true },
             global_hotkey: true,
             auto_check_updates: true,
+            tailscale_peer_picker: true,
             last_update_success: Some(1_800_000_000),
             last_update_attempt: Some(1_800_000_123),
             update_etag: Some("\"abc123\"".into()),

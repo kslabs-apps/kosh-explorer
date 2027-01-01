@@ -16,8 +16,12 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 mod finder;
+pub mod kagaz;
+pub mod tailscale;
 
 pub use finder::FileIndexFinder;
+pub use kagaz::{MockOcr, PlatformOcr, extract_pdf_literal_text, search_with_kagaz};
+pub use tailscale::list_tailscale_peers;
 #[cfg(unix)]
 pub use unix::{RealFs, is_clone_fallback_errno, is_macos_nocache_supported, list_drives};
 #[cfg(target_os = "macos")]

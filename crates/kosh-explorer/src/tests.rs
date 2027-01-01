@@ -192,6 +192,28 @@ fn bidi_spoofed_file_renders_marker_and_real_kind() {
 }
 
 #[test]
+fn tailscale_peer_picker_defaults_off_and_kagaz_strings_present() {
+    let defaults = Settings::default();
+    assert!(!defaults.tailscale_peer_picker);
+    let mut enabled = defaults;
+    enabled.tailscale_peer_picker = true;
+    assert!(Settings::decode(&enabled.encode()).tailscale_peer_picker);
+    // Legacy settings without the key keep it disabled.
+    assert!(!Settings::decode("language=hi\n").tailscale_peer_picker);
+
+    for key in [
+        UiKey::SettingsTailscalePeerPicker,
+        UiKey::KagazTitle,
+        UiKey::KagazExportCsv,
+        UiKey::TailscaleTitle,
+        UiKey::TailscaleUnavailable,
+    ] {
+        assert!(!t(Language::English, key).is_empty());
+        assert!(!t(Language::Hindi, key).is_empty());
+    }
+}
+
+#[test]
 fn theme_palette_has_distinct_light_and_dark_surfaces() {
     let light = Colors::resolve(Theme::Light, true);
     let dark = Colors::resolve(Theme::Dark, false);
