@@ -26,6 +26,7 @@ impl FakeNet {
         self.bodies.lock().unwrap().insert(url.into(), body.into());
     }
 
+    #[cfg(not(feature = "dev"))]
     fn asked(&self) -> Vec<String> {
         std::mem::take(&mut *self.asked.lock().unwrap())
     }
@@ -103,12 +104,18 @@ fn at(hours: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + hours * 3600)
 }
 
+#[cfg(not(feature = "dev"))]
 #[test]
 fn dev_build_never_checks_and_trust_uses_suite_keys() {
     assert!(is_dev_build("0.0.0"));
     assert!(is_dev_build("0.1.0-dev+abc1234"));
     assert!(is_dev_build("not-a-version"));
     assert!(!is_dev_build("0.1.0"));
+    assert_eq!(APP_NAME, "Kosh Explorer");
+    assert_eq!(APP_ID, "com.ks.koshexplorer");
+    assert_eq!(crate::window::settings_dir_name("0.0.0"), "com.ks.koshexplorer.dev");
+    assert_eq!(crate::window::settings_dir_name("0.1.0-dev+abc1234"), "com.ks.koshexplorer.dev");
+    assert_eq!(crate::window::settings_dir_name("0.1.0"), "com.ks.koshexplorer");
 
     let off = Memory::default();
     assert!(!off.is_due("0.1.0", at(0)));
@@ -123,6 +130,29 @@ fn dev_build_never_checks_and_trust_uses_suite_keys() {
     assert_eq!(repo().latest_release_page_url(), "https://github.com/kslabs-apps/kosh-explorer/releases/latest");
 }
 
+#[cfg(feature = "dev")]
+#[test]
+fn dev_feature_forces_dev_identity_even_for_release_version() {
+    assert!(is_dev_build("0.0.0"));
+    assert!(is_dev_build("0.1.0-dev+abc1234"));
+    assert!(is_dev_build("not-a-version"));
+    assert!(is_dev_build("0.1.0"));
+    assert_eq!(APP_NAME, "Kosh Explorer DEV");
+    assert_eq!(APP_ID, "com.ks.koshexplorer.dev");
+    assert_eq!(crate::window::settings_dir_name("0.0.0"), "com.ks.koshexplorer.dev");
+    assert_eq!(crate::window::settings_dir_name("0.1.0"), "com.ks.koshexplorer.dev");
+
+    let on = Memory { automatic: true, ..Memory::default() };
+    assert!(!on.is_due("0.1.0", at(0)));
+    assert!(!on.is_due("0.0.0", at(0)));
+    assert_eq!(Status::on_manual_check("0.1.0"), Status::DevBuild);
+
+    let t = trust();
+    assert_eq!(t.bundle_id, "com.ks.koshexplorer.dev");
+    assert_eq!(t.public_keys.len(), signature::SUITE_PUBLIC_KEYS.len());
+}
+
+#[cfg(not(feature = "dev"))]
 #[test]
 fn check_finds_update_and_honors_backoff_and_etag() {
     let net = manifest_with_v020();
@@ -211,7 +241,11 @@ fn manual_check_status_and_settings_memory_round_trip() {
 
     assert_eq!(Status::on_manual_check("0.0.0"), Status::DevBuild);
     assert_eq!(Status::on_manual_check("0.1.0-dev+abc1234"), Status::DevBuild);
-    assert_eq!(Status::on_manual_check("0.1.0"), Status::Checking);
+    if cfg!(feature = "dev") {
+        assert_eq!(Status::on_manual_check("0.1.0"), Status::DevBuild);
+    } else {
+        assert_eq!(Status::on_manual_check("0.1.0"), Status::Checking);
+    }
     assert!(Status::Checking.is_busy() && Status::Installing.is_busy());
     assert!(!Status::Idle.is_busy() && !Status::CouldNotCheck.is_busy());
 

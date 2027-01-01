@@ -18,6 +18,7 @@ done
 VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 TOOLS="$(cygpath -u "${WIX:?WiX 3 is not installed}")/bin"
 mkdir -p target/msi "$(dirname "$OUT")"
+node scripts/licences.mjs notices windows > target/msi/notices.txt
 "$TOOLS/candle.exe" -nologo -arch x64 "-dVariant=$VARIANT" "-dVersion=$VERSION" \
   -out 'target\msi\installer.wixobj' 'desktop\windows\installer.wxs'
 "$TOOLS/light.exe" -nologo -spdb -out "$(cygpath -w "$OUT")" 'target\msi\installer.wixobj'

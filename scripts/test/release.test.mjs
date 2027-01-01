@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CRATES, setVersion, versionOf } from "../set-version.mjs";
 import { notes } from "../release-notes.mjs";
+import { APP, TARGETS, allowed, metadataArgs } from "../licences.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -44,4 +45,27 @@ test("release notes take the CHANGELOG section and name the right files", () => 
   assert.doesNotMatch(notes(changelog, "windows-v0.1.0"), /macos-arm64\.dmg/);
   assert.match(notes(changelog, "v0.1.0", { buildPlace: "own", ksUtility: "v0.42.1" }), /Built on ks-utility v0\.42\.1\./);
   assert.throws(() => notes(changelog, "v9.9.9"), /no section/);
+});
+
+test("licences covers app crates and parses SPDX expressions", () => {
+  assert.deepEqual(APP, ["kosh-explorer", "kosh-shell"]);
+  assert.equal(TARGETS.macos, "aarch64-apple-darwin");
+  assert.equal(TARGETS.windows, "x86_64-pc-windows-msvc");
+  assert.equal(allowed("MIT OR Apache-2.0"), true);
+  assert.equal(allowed("MIT/Apache-2.0"), true);
+  assert.equal(allowed("(MIT AND BSD-3-Clause) OR GPL-3.0-only"), true);
+  assert.equal(allowed("GPL-3.0-only"), false);
+  assert.equal(allowed("Apache-2.0 WITH LLVM-exception"), false);
+  assert.equal(allowed("MPL-2.0", "MPL-2.0"), true);
+  assert.equal(allowed("MPL-2.0"), false);
+  assert.equal(allowed(""), false);
+  assert.deepEqual(metadataArgs("aarch64-apple-darwin"), [
+    "metadata",
+    "--locked",
+    "--format-version",
+    "1",
+    "--filter-platform",
+    "aarch64-apple-darwin",
+  ]);
+  assert.deepEqual(metadataArgs(), ["metadata", "--locked", "--format-version", "1"]);
 });

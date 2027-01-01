@@ -19,7 +19,7 @@ msi() {
 }
 mark() { MSYS2_ARG_CONV_EXCL="*" reg query "HKCU\\Software\\KS Labs\\$ID" /v installed; }
 msi /i
-for f in "$DIR/kosh.exe" "$DIR/kosh-shell.exe" "$DIR/LICENSE.txt" "$LINK"; do
+for f in "$DIR/kosh.exe" "$DIR/kosh-shell.exe" "$DIR/LICENSE.txt" "$DIR/THIRD-PARTY-LICENSES.txt" "$LINK"; do
   [ -s "$f" ] || { echo "::error::not installed: $f"; exit 1; }
 done
 mark >/dev/null || { echo "::error::the install mark is missing"; exit 1; }

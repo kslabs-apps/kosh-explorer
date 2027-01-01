@@ -91,11 +91,16 @@ jobs:
       KOSH_TAG: ${{ needs.version.outputs.tag }}
       KOSH_APP: target/app/Kosh Explorer${{ needs.version.outputs.variant == 'dev' && ' DEV' || '' }}.app
       KOSH_DMG: ${{ needs.version.outputs.dev-version && format('kosh-explorer-dev-{0}', needs.version.outputs.dev-version) || format('kosh-explorer-v{0}', needs.version.outputs.version) }}-macos-arm64.dmg
+      KOSH_FEATURES: ${{ needs.version.outputs.variant == 'dev' && '--features kosh-explorer/dev' || '' }}
+      KOSH_BUILD_VERSION: ${{ needs.version.outputs.dev-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.version.outputs.production-commit }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           save-if: ${{ needs.version.outputs.variant == 'prod' }}
@@ -109,7 +114,7 @@ jobs:
         run: node scripts/set-version.mjs "$KOSH_TAG"
       - name: Build and bundle app
         run: |
-          cargo build --locked --release -p kosh-explorer
+          cargo build --locked --release -p kosh-explorer $KOSH_FEATURES
           sh desktop/mac/make-app.sh "${{ needs.version.outputs.variant }}" target/app
       - name: Import signing certificate (temporary keychain)
         id: signing
@@ -169,11 +174,16 @@ jobs:
       KOSH_TAG: ${{ needs.version.outputs.tag }}
       KOSH_MSI: ${{ needs.version.outputs.dev-version && format('kosh-explorer-dev-{0}', needs.version.outputs.dev-version) || format('kosh-explorer-v{0}', needs.version.outputs.version) }}-windows-x64.msi
       KOSH_NAME: ${{ needs.version.outputs.variant == 'dev' && 'Kosh Explorer DEV' || 'Kosh Explorer' }}
+      KOSH_FEATURES: ${{ needs.version.outputs.variant == 'dev' && '--features kosh-explorer/dev' || '' }}
+      KOSH_BUILD_VERSION: ${{ needs.version.outputs.dev-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.version.outputs.production-commit }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           save-if: ${{ needs.version.outputs.variant == 'prod' }}
@@ -187,7 +197,7 @@ jobs:
         run: node scripts/set-version.mjs "$KOSH_TAG"
       - name: Build and package installer
         run: |
-          cargo build --locked --release -p kosh-explorer -p kosh-shell
+          cargo build --locked --release -p kosh-explorer -p kosh-shell $KOSH_FEATURES
           sh desktop/windows/make-msi.sh "${{ needs.version.outputs.variant }}" "release/$KOSH_MSI"
       - name: Install, look, uninstall
         run: sh desktop/windows/test-installer.sh "release/$KOSH_MSI" "$KOSH_NAME"

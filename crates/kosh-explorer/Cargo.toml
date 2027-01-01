@@ -10,6 +10,9 @@ default-run = "kosh"
 [lib]
 name = "kosh_explorer"
 
+[features]
+dev = []
+
 [[bin]]
 name = "kosh"
 path = "src/main.rs"

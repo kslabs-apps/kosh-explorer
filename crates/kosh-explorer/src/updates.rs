@@ -16,14 +16,17 @@ use ks_utility::app_update::install::{self, InstallError, Trust};
 use ks_utility::app_update::manifest::{Offer, safe_segment};
 use ks_utility::app_update::{self, Platform, Repo, confirm, engine};
 
-/// Version of this build (`0.0.0` unless injected by a release build).
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Version of this build (`0.0.0` unless injected by a release build or `KOSH_BUILD_VERSION`).
+pub const VERSION: &str = match option_env!("KOSH_BUILD_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 /// App key inside `updates.json` (`apps.<app>`).
 pub const APP: &str = "kosh-explorer";
 /// Human-readable app name (used for macOS quarantine attribution).
-pub const APP_NAME: &str = "Kosh Explorer";
+pub const APP_NAME: &str = if cfg!(feature = "dev") { "Kosh Explorer DEV" } else { "Kosh Explorer" };
 /// macOS bundle ID / Windows app ID.
-pub const APP_ID: &str = "com.ks.koshexplorer";
+pub const APP_ID: &str = if cfg!(feature = "dev") { "com.ks.koshexplorer.dev" } else { "com.ks.koshexplorer" };
 /// GitHub repository hosting releases.
 pub const REPO: &str = "kslabs-apps/kosh-explorer";
 
@@ -50,9 +53,9 @@ pub fn trust() -> Trust {
     Trust::suite(APP_ID, VERSION)
 }
 
-/// Source (`0.0.0`) and DEV (`X.Y.Z-dev+...`) builds never check or install production releases.
+/// Source (`0.0.0`) and DEV (`--features dev` or `X.Y.Z-dev+...`) builds never check or install production releases.
 pub fn is_dev_build(version: &str) -> bool {
-    app_update::is_dev_build(version) || app_update::parse_version(version).is_none()
+    cfg!(feature = "dev") || app_update::is_dev_build(version) || app_update::parse_version(version).is_none()
 }
 
 /// Conditional HTTP validator remembered from the last manifest check.

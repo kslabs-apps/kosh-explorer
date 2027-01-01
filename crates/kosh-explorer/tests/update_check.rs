@@ -2,7 +2,8 @@
 
 use kosh_core::settings::{Language, Settings};
 use kosh_explorer::strings::{UiKey, t};
-use kosh_explorer::updates::{Answer, Found, Learned, Memory, Status};
+use kosh_explorer::updates::{APP_ID, APP_NAME, Answer, Found, Learned, Memory, Status};
+use kosh_explorer::window::settings_dir_name;
 
 // issue: KE-002
 #[test]
@@ -10,7 +11,19 @@ fn ke_002_manual_update_check_has_status_and_keeps_user_switch() {
     // Source (0.0.0) and DEV builds never check releases; a release build starts checking.
     assert_eq!(Status::on_manual_check("0.0.0"), Status::DevBuild);
     assert_eq!(Status::on_manual_check("0.1.0-dev+abc1234"), Status::DevBuild);
-    assert_eq!(Status::on_manual_check("0.1.0"), Status::Checking);
+    if cfg!(feature = "dev") {
+        assert_eq!(Status::on_manual_check("0.1.0"), Status::DevBuild);
+        assert_eq!(APP_NAME, "Kosh Explorer DEV");
+        assert_eq!(APP_ID, "com.ks.koshexplorer.dev");
+        assert_eq!(settings_dir_name("0.1.0"), "com.ks.koshexplorer.dev");
+        assert_eq!(settings_dir_name("0.0.0"), "com.ks.koshexplorer.dev");
+    } else {
+        assert_eq!(Status::on_manual_check("0.1.0"), Status::Checking);
+        assert_eq!(APP_NAME, "Kosh Explorer");
+        assert_eq!(APP_ID, "com.ks.koshexplorer");
+        assert_eq!(settings_dir_name("0.1.0"), "com.ks.koshexplorer");
+        assert_eq!(settings_dir_name("0.0.0"), "com.ks.koshexplorer.dev");
+    }
 
     let found = Found { version: "0.2.0".into(), tag: "v0.2.0".into(), ..Found::default() };
     let available = Learned { answer: Answer::Available, at: 7, found: Some(found.clone()), seen: None };

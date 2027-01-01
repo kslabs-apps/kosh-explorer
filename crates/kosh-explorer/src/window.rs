@@ -123,10 +123,10 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub fn settings_dir_name(version: &str) -> String {
-    if crate::updates::is_dev_build(version) {
-        format!("{}.dev", crate::updates::APP_ID)
+    if cfg!(feature = "dev") || crate::updates::is_dev_build(version) {
+        "com.ks.koshexplorer.dev".to_owned()
     } else {
-        crate::updates::APP_ID.to_owned()
+        "com.ks.koshexplorer".to_owned()
     }
 }
 

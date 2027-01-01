@@ -39,6 +39,7 @@
         <File Id="Program.exe" Name="kosh.exe" Source="target\release\kosh.exe" />
         <File Id="Shell.exe" Name="kosh-shell.exe" Source="target\release\kosh-shell.exe" />
         <File Id="License.txt" Name="LICENSE.txt" Source="LICENSE" />
+        <File Id="Notices.txt" Name="THIRD-PARTY-LICENSES.txt" Source="target\msi\notices.txt" />
         <RegistryValue Root="HKCU" Key="Software\KS Labs\$(var.Id)" Name="installed" Type="integer" Value="1" KeyPath="yes" />
         <RemoveFolder Id="RemoveProgramFolder" On="uninstall" />
         <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="$(var.Name)" Target="[#Program.exe]" WorkingDirectory="ProgramFolder" Icon="Icon.ico" />
