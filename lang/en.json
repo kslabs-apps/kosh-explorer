@@ -46,5 +46,15 @@
   "warnings.invalidName": "This name cannot be used on this system.",
   "warnings.intoSelf": "A folder cannot be copied or moved into itself.",
   "warnings.diskFull": "Not enough free space on the destination drive.",
-  "warnings.helperTimeout": "Windows shell helper stopped responding and was closed."
+  "warnings.helperTimeout": "Windows shell helper stopped responding and was closed.",
+  "settings.checkUpdates": "Check for updates",
+  "updates.checking": "Checking for updates…",
+  "updates.upToDate": "Kosh Explorer {version} is the latest version.",
+  "updates.available": "Version {version} is available.",
+  "updates.couldNotCheck": "Could not check for updates. Check your internet connection and try again.",
+  "updates.devBuild": "This is a DEV build: it does not check for releases.",
+  "updates.install": "Download and install",
+  "updates.downloading": "Downloading and verifying version {version}…",
+  "updates.installing": "Installing the update. Kosh Explorer will close and open again.",
+  "updates.installFailed": "The update could not be installed. Nothing was changed; try again."
 }

@@ -130,6 +130,29 @@ pub fn settings_dir_name(version: &str) -> String {
     }
 }
 
+/// The inline line under "Check for updates" and whether it is a warning (`None`: nothing yet).
+pub(crate) fn update_status_line(l: Language, status: &crate::updates::Status) -> (Option<String>, bool) {
+    use crate::updates::Status;
+    match status {
+        Status::Idle => (None, false),
+        Status::DevBuild => (Some(t(l, UiKey::UpdateDevBuild).to_owned()), false),
+        Status::Checking => (Some(t(l, UiKey::UpdateChecking).to_owned()), false),
+        Status::UpToDate => (
+            Some(t(l, UiKey::UpdateUpToDate).replace("{version}", crate::updates::VERSION)),
+            false,
+        ),
+        Status::Available(f) => {
+            (Some(t(l, UiKey::UpdateAvailable).replace("{version}", &f.version)), false)
+        }
+        Status::CouldNotCheck => (Some(t(l, UiKey::UpdateCouldNotCheck).to_owned()), true),
+        Status::Downloading(f) => {
+            (Some(t(l, UiKey::UpdateDownloading).replace("{version}", &f.version)), false)
+        }
+        Status::Installing => (Some(t(l, UiKey::UpdateInstalling).to_owned()), false),
+        Status::InstallFailed(_) => (Some(t(l, UiKey::UpdateInstallFailed).to_owned()), true),
+    }
+}
+
 pub fn settings_path() -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
@@ -155,6 +178,8 @@ pub struct KoshWindow {
     finder: Option<Arc<FileIndexFinder>>,
     /// Skip real disk reads in synthetic unit/UI tests.
     skip_disk_io: bool,
+    /// Inline status of the manual "Check for updates" action in Settings.
+    pub(crate) update_status: crate::updates::Status,
 }
 
 impl KoshWindow {
@@ -191,6 +216,7 @@ impl KoshWindow {
             preview_cancel: Arc::new(AtomicBool::new(false)),
             finder,
             skip_disk_io: false,
+            update_status: crate::updates::Status::Idle,
         };
         window.focus(&this.focus, cx);
         this.load_pane(false, initial_dir, cx);
@@ -221,6 +247,7 @@ impl KoshWindow {
             preview_cancel: Arc::new(AtomicBool::new(false)),
             finder: None,
             skip_disk_io: true,
+            update_status: crate::updates::Status::Idle,
         }
     }
 
@@ -231,6 +258,80 @@ impl KoshWindow {
             let _ = std::fs::create_dir_all(parent);
         }
         let _ = std::fs::write(path, self.state.settings.encode());
+    }
+
+    /// Settings > "Check for updates": asks `updates.json` and GitHub releases in the background
+    /// and shows the answer inline. Source and DEV builds never check production releases.
+    pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        use crate::updates::{self, Memory, Status};
+        if self.update_status.is_busy() {
+            return;
+        }
+        self.update_status = Status::on_manual_check(updates::VERSION);
+        cx.notify();
+        if self.update_status != Status::Checking || self.skip_disk_io {
+            return;
+        }
+        let memory = Memory::from_settings(&self.state.settings, updates::VERSION);
+        cx.spawn(async move |this, cx| {
+            let learned = cx
+                .background_executor()
+                .spawn(async move { updates::check_now(&memory, std::time::SystemTime::now()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let mut memory = Memory::from_settings(&this.state.settings, updates::VERSION);
+                memory.learn(learned.clone());
+                memory.store(&mut this.state.settings);
+                this.save_settings();
+                this.update_status = Status::after(&learned);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Settings > "Download and install": downloads, verifies the suite signature and SHA-256,
+    /// installs, then quits so the new version can start.
+    pub(crate) fn install_update(&mut self, cx: &mut Context<Self>) {
+        use crate::updates::{self, Status};
+        let (Status::Available(found) | Status::InstallFailed(found)) = self.update_status.clone() else {
+            return;
+        };
+        let Some(dir) = self
+            .settings_file
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|d| d.join("updates"))
+        else {
+            self.update_status = Status::InstallFailed(found);
+            cx.notify();
+            return;
+        };
+        self.update_status = Status::Downloading(found.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let wanted = found.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { updates::download_and_install(&wanted, &dir) })
+                .await;
+            let quit_after = match result {
+                Ok(handed) => Some(handed.quit_after),
+                Err(_) => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.update_status = match quit_after {
+                    Some(_) => Status::Installing,
+                    None => Status::InstallFailed(found),
+                };
+                cx.notify();
+            });
+            if let Some(wait) = quit_after {
+                cx.background_executor().timer(wait).await;
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     }
 
     fn load_pane(&mut self, right: bool, path: PathBuf, cx: &mut Context<Self>) {
@@ -3135,6 +3236,7 @@ impl KoshWindow {
                         cx.notify();
                     })),
                 )
+                .child(self.render_update_row(l, c, cx))
                 .child(
                     div()
                         .pt_2()
@@ -3147,6 +3249,63 @@ impl KoshWindow {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The "Check for updates" button, its inline status line and, when a newer release is found,
+    /// the "Download and install" action.
+    fn render_update_row(&self, l: Language, c: Colors, cx: &mut Context<Self>) -> AnyElement {
+        use crate::updates::Status;
+        let busy = self.update_status.is_busy();
+        let button = |id: &'static str, label: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .px_3()
+                .py_1()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if enabled { c.accent } else { c.border })
+                .text_size(px(12.))
+                .text_color(if enabled { c.accent } else { c.muted })
+                .when(enabled, |d| d.cursor_pointer())
+                .child(label)
+        };
+        let (line, warn) = update_status_line(l, &self.update_status);
+        let mut row = div()
+            .py_2()
+            .border_b_1()
+            .border_color(c.hairline)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div().flex().items_center().justify_between().gap_2().child(
+                    button("setting-check-updates", t(l, UiKey::SettingsCheckUpdates), !busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx))),
+                ),
+            );
+        if let Some(line) = line {
+            row = row.child(
+                div()
+                    .id("setting-update-status")
+                    .role(Role::Status)
+                    .aria_label(line.clone())
+                    .text_size(px(12.))
+                    .line_height(relative(BODY_LINE))
+                    .text_color(if warn { c.warning } else { c.subtle })
+                    .child(line),
+            );
+        }
+        if matches!(self.update_status, Status::Available(_) | Status::InstallFailed(_)) {
+            row = row.child(
+                div().flex().child(
+                    button("setting-install-update", t(l, UiKey::UpdateInstall), true)
+                        .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
+                ),
+            );
+        }
+        row.into_any_element()
     }
 
     fn render_preview_pane(&self, l: Language, c: Colors, cx: &mut Context<Self>) -> Option<AnyElement> {

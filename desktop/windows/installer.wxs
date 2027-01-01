@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Windows installer, built with WiX 3 by desktop/windows/make-msi.sh: for this user only, no
+     administrator, no questions. Its few texts are Windows' own, in the person's language.
+     The upgrade and component codes never change: with them a new version replaces the old one.
+     kosh-shell.exe sits next to kosh.exe: the app finds its Recycle Bin helper there. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <?if $(var.Variant) = "dev" ?>
+    <?define Name = "Kosh Explorer DEV" ?>
+    <?define Id = "com.ks.koshexplorer.dev" ?>
+    <?define Icon = "icon-dev.ico" ?>
+    <?define UpgradeCode = "BDDAA136-0C6E-4E1F-8AD5-27110A521072" ?>
+    <?define Component = "08F4B883-720F-40E9-923D-E9BA469F96D1" ?>
+  <?else?>
+    <?define Name = "Kosh Explorer" ?>
+    <?define Id = "com.ks.koshexplorer" ?>
+    <?define Icon = "icon.ico" ?>
+    <?define UpgradeCode = "C432D453-EA52-426E-934B-4989D9493723" ?>
+    <?define Component = "046BA3BB-0B67-4B58-A6FC-1550AA68827F" ?>
+  <?endif?>
+  <Product Id="*" Name="$(var.Name)" Version="$(var.Version)" Manufacturer="KS Labs" Language="1033" Codepage="65001" UpgradeCode="$(var.UpgradeCode)">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" Languages="1033" SummaryCodepage="1252" />
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of $(var.Name) is installed. / $(var.Name) का नया वर्ज़न पहले से इंस्टॉल है।" />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="Icon.ico" SourceFile="desktop\windows\$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="Icon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/kslabs-apps/kosh-explorer" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramFolder" Name="$(var.Name)" />
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <!-- Files in a person's own folders need a registry value as the mark that they are there. -->
+    <DirectoryRef Id="ProgramFolder">
+      <Component Id="Program" Guid="$(var.Component)" Win64="yes">
+        <File Id="Program.exe" Name="kosh.exe" Source="target\release\kosh.exe" />
+        <File Id="Shell.exe" Name="kosh-shell.exe" Source="target\release\kosh-shell.exe" />
+        <File Id="License.txt" Name="LICENSE.txt" Source="LICENSE" />
+        <RegistryValue Root="HKCU" Key="Software\KS Labs\$(var.Id)" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveProgramFolder" On="uninstall" />
+        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="$(var.Name)" Target="[#Program.exe]" WorkingDirectory="ProgramFolder" Icon="Icon.ico" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Everything">
+      <ComponentRef Id="Program" />
+    </Feature>
+  </Product>
+</Wix>

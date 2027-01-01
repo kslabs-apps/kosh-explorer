@@ -349,3 +349,64 @@ fn indexed_folder_sizes_apply_instantly_and_typography_constants_meet_hindi_floo
     assert_eq!(state.left_data.max_size, 1_048_576);
     assert_eq!(state.left_data.total_size, 1_048_676);
 }
+
+// Manual "Check for updates" in Settings with inline status, EN + HI.
+// issue: KE-002
+#[gpui::test]
+fn settings_check_for_updates_shows_inline_status(cx: &mut TestAppContext) {
+    use crate::updates::{Found, Status};
+    use crate::window::update_status_line;
+
+    cx.update(bind_keys);
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        KoshWindow::new_synthetic(PathBuf::from("/aiDevTest/upd"), Vec::new(), Settings::default(), cx)
+    });
+    view.update(cx, |v, _| v.state.settings_open = true);
+    cx.update(|window, cx| {
+        window.resize(Size::new(px(1280.), px(800.)));
+        window.draw(cx).clear(cx);
+    });
+
+    // Test builds are 0.0.0 (source/DEV): the check never reaches the network.
+    view.update(cx, |v, cx| v.check_for_updates(cx));
+    assert_eq!(view.read_with(cx, |v, _| v.update_status.clone()), Status::DevBuild);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let found = Found { version: "0.2.0".into(), tag: "v0.2.0".into(), ..Found::default() };
+    view.update(cx, |v, _| v.update_status = Status::Available(found.clone()));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // A busy state blocks a second check.
+    view.update(cx, |v, cx| {
+        v.update_status = Status::Downloading(found.clone());
+        v.check_for_updates(cx);
+    });
+    assert_eq!(view.read_with(cx, |v, _| v.update_status.clone()), Status::Downloading(found.clone()));
+
+    let all = [
+        Status::DevBuild,
+        Status::Checking,
+        Status::UpToDate,
+        Status::Available(found.clone()),
+        Status::CouldNotCheck,
+        Status::Downloading(found.clone()),
+        Status::Installing,
+        Status::InstallFailed(found.clone()),
+    ];
+    for lang in [Language::English, Language::Hindi] {
+        assert_eq!(update_status_line(lang, &Status::Idle), (None, false));
+        for s in &all {
+            let (line, warn) = update_status_line(lang, s);
+            let line = line.expect("every non-idle status has a line");
+            assert!(!line.contains('{'), "unfilled placeholder in {line}");
+            assert!(!line.contains("अनुमति"));
+            assert_eq!(warn, matches!(s, Status::CouldNotCheck | Status::InstallFailed(_)));
+        }
+        assert!(update_status_line(lang, &Status::Available(found.clone())).0.unwrap().contains("0.2.0"));
+    }
+    assert_eq!(t(Language::Hindi, UiKey::SettingsCheckUpdates), "अपडेट जांचें");
+    let en = include_str!("../../../lang/en.json");
+    let hi = include_str!("../../../lang/hi.json");
+    for key in ["settings.checkUpdates", "updates.upToDate", "updates.install", "updates.installFailed"] {
+        assert!(en.contains(key) && hi.contains(key), "{key} missing from lang/*.json");
+    }
+}

@@ -2,7 +2,7 @@
 //!
 //! Delegates manifest checking, retry/backoff, Ed25519 signature verification,
 //! SHA-256 checking, macOS swap/rollback confirmation, and Windows relaunch to
-//! `ks-utility` (pinned at `v0.42.0` in the workspace `Cargo.toml`).
+//! `ks-utility` (pinned at `v0.42.1` in the workspace `Cargo.toml`).
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -263,6 +263,81 @@ pub fn rolled_back() -> Option<String> {
 /// Clears any recorded rollback marker for this app.
 pub fn clear_rolled_back() {
     engine::clear_rolled_back(APP_ID);
+}
+
+impl Memory {
+    /// Rebuilds the update memory from the saved settings (the ETag belongs to this `version`).
+    pub fn from_settings(s: &kosh_core::settings::Settings, version: &str) -> Memory {
+        Memory {
+            automatic: s.auto_check_updates,
+            last_success: s.last_update_success,
+            last_attempt: s.last_update_attempt,
+            found: None,
+            seen: s
+                .update_etag
+                .clone()
+                .map(|etag| Seen { etag, by: version.to_owned() })
+                .filter(Seen::is_good),
+        }
+    }
+
+    /// Writes the check times and ETag back into the settings; the `automatic` switch stays the user's.
+    pub fn store(&self, s: &mut kosh_core::settings::Settings) {
+        s.last_update_success = self.last_success;
+        s.last_update_attempt = self.last_attempt;
+        s.update_etag = self.seen.as_ref().map(|seen| seen.etag.clone());
+    }
+}
+
+/// What the Settings panel shows about a manual update check or install.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Status {
+    #[default]
+    Idle,
+    /// Source and DEV builds never check production releases.
+    DevBuild,
+    Checking,
+    UpToDate,
+    Available(Found),
+    CouldNotCheck,
+    Downloading(Found),
+    /// Handed to the system; the app quits on its own shortly.
+    Installing,
+    InstallFailed(Found),
+}
+
+impl Status {
+    /// True while a check, download or install runs: the button must not start another.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Status::Checking | Status::Downloading(_) | Status::Installing)
+    }
+
+    /// The status a manual check starts with for this build `version`.
+    pub fn on_manual_check(version: &str) -> Status {
+        if is_dev_build(version) { Status::DevBuild } else { Status::Checking }
+    }
+
+    /// The status shown after a finished check.
+    pub fn after(learned: &Learned) -> Status {
+        match (learned.answer, &learned.found) {
+            (Answer::Available, Some(found)) => Status::Available(found.clone()),
+            (Answer::UpToDate, _) => Status::UpToDate,
+            _ => Status::CouldNotCheck,
+        }
+    }
+}
+
+/// A manual check (`asked`: GitHub releases are also asked) over the system's curl, for this build.
+pub fn check_now(memory: &Memory, now: SystemTime) -> Learned {
+    check(&Curl::default(), memory, VERSION, Platform::current(), true, now)
+}
+
+/// Downloads, verifies (suite Ed25519 keys + SHA-256) and installs `found` from `dir`.
+pub fn download_and_install(found: &Found, dir: &Path) -> Result<Handed, Trouble> {
+    let trust = trust();
+    std::fs::create_dir_all(dir).map_err(|e| Trouble::Open(e.to_string()))?;
+    let verified = download(&Curl::default(), found, dir, &trust.public_keys, &Progress::new())?;
+    install(&verified, &trust)
 }
 
 #[cfg(test)]

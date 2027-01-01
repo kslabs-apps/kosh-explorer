@@ -46,5 +46,15 @@
   "warnings.invalidName": "यह नाम इस सिस्टम पर इस्तेमाल नहीं किया जा सकता।",
   "warnings.intoSelf": "किसी फ़ोल्डर को उसी के अंदर कॉपी या ले जाया नहीं जा सकता।",
   "warnings.diskFull": "चुने हुए ड्राइव में पर्याप्त जगह नहीं है।",
-  "warnings.helperTimeout": "Windows शेल हेल्पर ने जवाब देना बंद कर दिया और उसे बंद कर दिया गया।"
+  "warnings.helperTimeout": "Windows शेल हेल्पर ने जवाब देना बंद कर दिया और उसे बंद कर दिया गया।",
+  "settings.checkUpdates": "अपडेट जांचें",
+  "updates.checking": "अपडेट जांचे जा रहे हैं…",
+  "updates.upToDate": "Kosh Explorer {version} सबसे नया वर्ज़न है।",
+  "updates.available": "वर्ज़न {version} उपलब्ध है।",
+  "updates.couldNotCheck": "अपडेट नहीं जांचे जा सके। इंटरनेट कनेक्शन देखें और फिर से कोशिश करें।",
+  "updates.devBuild": "यह DEV बिल्ड है: यह नए रिलीज़ नहीं जांचता।",
+  "updates.install": "डाउनलोड करके इंस्टॉल करें",
+  "updates.downloading": "वर्ज़न {version} डाउनलोड और जांचा जा रहा है…",
+  "updates.installing": "अपडेट इंस्टॉल हो रहा है। Kosh Explorer बंद होकर फिर से खुलेगा।",
+  "updates.installFailed": "अपडेट इंस्टॉल नहीं हो सका। कुछ नहीं बदला गया; फिर से कोशिश करें।"
 }

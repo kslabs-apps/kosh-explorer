@@ -7,11 +7,10 @@
 #                              attests and publishes nothing. Pass production-commit for a
 #                              production rehearsal.
 #
-# NOTE: Before pushing tag `v0.1.0`, the packaging scripts referenced below
-# (`desktop/mac/make-app.sh`, `desktop/mac/make-dmg.sh`, `desktop/windows/make-msi.sh`,
-# `desktop/windows/test-installer.sh`, `scripts/set-version.mjs`, `scripts/release-notes.mjs`,
-# `scripts/mac/*.sh`, and app icons) must be added, and production signing secrets configured
-# in GitHub environment `production`. See `specs/day1-listing-plan.md` for the full checklist.
+# Packaging: `desktop/mac/{make-app,make-dmg}.sh`, `desktop/windows/{make-msi,test-installer}.sh`,
+# `scripts/{set-version,release-notes}.mjs` and `scripts/mac/*.sh` (icons from `scripts/make-icons.sh`).
+# NOTE: Before pushing tag `v0.1.0`, production signing secrets must be configured in GitHub
+# environment `production`. See `specs/day1-listing-plan.md` for the full checklist.
 # Runner images are named versions; third-party actions are pinned to full 40-char commit SHAs.
 name: Release
 

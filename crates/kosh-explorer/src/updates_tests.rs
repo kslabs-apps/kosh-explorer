@@ -203,3 +203,44 @@ fn unsigned_install_is_refused_and_seen_validates_etag() {
     assert!(Seen { etag: "W/\"abc\"".into(), by: "0.1.0".into() }.is_good());
     assert!(!Seen { etag: "abc\r\nX-Evil: 1".into(), by: "0.1.0".into() }.is_good());
 }
+
+// issue: KE-002
+#[test]
+fn manual_check_status_and_settings_memory_round_trip() {
+    use kosh_core::settings::Settings;
+
+    assert_eq!(Status::on_manual_check("0.0.0"), Status::DevBuild);
+    assert_eq!(Status::on_manual_check("0.1.0-dev+abc1234"), Status::DevBuild);
+    assert_eq!(Status::on_manual_check("0.1.0"), Status::Checking);
+    assert!(Status::Checking.is_busy() && Status::Installing.is_busy());
+    assert!(!Status::Idle.is_busy() && !Status::CouldNotCheck.is_busy());
+
+    let net = manifest_with_v020();
+    let learned = check(&net, &Memory::default(), "0.1.0", MAC, true, at(0));
+    match Status::after(&learned) {
+        Status::Available(f) => assert_eq!(f.version, "0.2.0"),
+        other => panic!("expected Available, got {other:?}"),
+    }
+    let offline = FakeNet::default();
+    assert_eq!(
+        Status::after(&check(&offline, &Memory::default(), "0.1.0", MAC, true, at(0))),
+        Status::CouldNotCheck
+    );
+    assert_eq!(
+        Status::after(&Learned { answer: Answer::UpToDate, at: 1, found: None, seen: None }),
+        Status::UpToDate
+    );
+
+    let mut s = Settings { auto_check_updates: true, ..Settings::default() };
+    s.update_etag = Some("\"e1\"".into());
+    let mut mem = Memory::from_settings(&s, "0.1.0");
+    assert!(mem.automatic);
+    assert_eq!(mem.seen.as_ref().map(|x| x.by.as_str()), Some("0.1.0"));
+    mem.learn(Learned { answer: Answer::UpToDate, at: 42, found: None, seen: None });
+    mem.store(&mut s);
+    assert_eq!((s.last_update_success, s.last_update_attempt, s.update_etag.clone()), (Some(42), Some(42), None));
+    assert!(s.auto_check_updates, "storing never flips the user's switch");
+
+    s.update_etag = Some("bad\r\netag".into());
+    assert!(Memory::from_settings(&s, "0.1.0").seen.is_none());
+}
