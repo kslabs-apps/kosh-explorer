@@ -10,6 +10,9 @@ default-run = "kosh"
 [lib]
 name = "kosh_explorer"
 
+[features]
+dev = []
+
 [[bin]]
 name = "kosh"
 path = "src/main.rs"
@@ -19,6 +22,8 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 kosh-core = { path = "../kosh-core" }
 kosh-platform = { path = "../kosh-platform" }
+# First-party signed updater + Mac in-place self-updater (pinned in workspace Cargo.toml).
+ks-utility = { workspace = true, features = ["app-update", "signed-update", "curl-transport"] }
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }

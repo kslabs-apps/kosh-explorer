@@ -1,0 +1,248 @@
+# Release workflow for Kosh Explorer (macOS Apple Silicon + Windows x64).
+# Follows KS-Suite `ks-core@release` conventions (mirrors `karya-code`'s `release.yml`):
+#
+#   Tag push on main           vX.Y.Z builds both systems and is marked latest; mac-vX.Y.Z or
+#                              windows-vX.Y.Z builds only that system and is not marked latest.
+#   Manual run (rehearsal)     Any branch, with version and platform to rehearse: DEV variant,
+#                              attests and publishes nothing. Pass production-commit for a
+#                              production rehearsal.
+#
+# Packaging: `desktop/mac/{make-app,make-dmg}.sh`, `desktop/windows/{make-msi,test-installer}.sh`,
+# `scripts/{set-version,release-notes}.mjs` and `scripts/mac/*.sh` (icons from `scripts/make-icons.sh`).
+# NOTE: Before pushing tag `v0.1.0`, production signing secrets must be configured in GitHub
+# environment `production`. See `specs/day1-listing-plan.md` for the full checklist.
+# Runner images are named versions; third-party actions are pinned to full 40-char commit SHAs.
+name: Release
+
+on:
+  push:
+    tags: ["v*", "mac-v*", "windows-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to rehearse, X.Y.Z (CHANGELOG.md needs a dated section for it). Builds, releases nothing."
+        required: true
+        type: string
+      platform:
+        description: "What to rehearse: both systems (a plain tag), or one (mac-v / windows-v)."
+        required: true
+        default: all
+        type: choice
+        options: [all, mac, windows]
+      production-commit:
+        description: "Production rehearsal: full commit SHA on main (empty: DEV build)."
+        required: false
+        default: ""
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.platform || 'all' }}-${{ inputs.production-commit && 'rehearsal' || 'dev' }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && !inputs.production-commit }}
+
+jobs:
+  version:
+    permissions:
+      contents: read
+      actions: read
+    uses: kslabs-apps/ks-core/.github/workflows/tauri-app-release-check.yml@release
+    with:
+      version: ${{ inputs.version }}
+      platform: ${{ inputs.platform || 'all' }}
+      production-commit: ${{ inputs.production-commit }}
+      platforms: "mac windows"
+      ci-workflow: "ci.yml"
+      set-version: node scripts/set-version.mjs "$KS_TAG"
+
+  approve:
+    needs: version
+    permissions:
+      contents: read
+    uses: kslabs-apps/ks-core/.github/workflows/tauri-app-release-approve.yml@release
+    with:
+      variant: ${{ needs.version.outputs.variant }}
+      platform: ${{ needs.version.outputs.platform }}
+    secrets: inherit
+
+  proofs:
+    needs: version
+    permissions:
+      contents: read
+      actions: read
+      statuses: read
+    uses: kslabs-apps/ks-core/.github/workflows/release-proofs.yml@release
+    with:
+      platforms: "mac windows"
+      variant: ${{ needs.version.outputs.variant }}
+      target-sha: ${{ needs.version.outputs.production-commit || github.sha }}
+
+  package-mac:
+    needs: [version, proofs]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.version.outputs.platform != 'windows'
+    runs-on: macos-15
+    timeout-minutes: 45
+    environment: ${{ needs.version.outputs.rehearsal != 'true' && 'production' || '' }}
+    permissions:
+      contents: read
+    outputs:
+      verified: ${{ steps.verify.outputs.verified }}
+    env:
+      KOSH_TAG: ${{ needs.version.outputs.tag }}
+      KOSH_APP: target/app/Kosh Explorer${{ needs.version.outputs.variant == 'dev' && ' DEV' || '' }}.app
+      KOSH_DMG: ${{ needs.version.outputs.dev-version && format('kosh-explorer-dev-{0}', needs.version.outputs.dev-version) || format('kosh-explorer-v{0}', needs.version.outputs.version) }}-macos-arm64.dmg
+      KOSH_FEATURES: ${{ needs.version.outputs.variant == 'dev' && '--features kosh-explorer/dev' || '' }}
+      KOSH_BUILD_VERSION: ${{ needs.version.outputs.dev-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.version.outputs.production-commit }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          save-if: ${{ needs.version.outputs.variant == 'prod' }}
+      - name: Faster compile (DEV)
+        if: needs.version.outputs.variant == 'dev'
+        shell: bash
+        run: |
+          echo "CARGO_PROFILE_RELEASE_LTO=off" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+      - name: Set release version
+        run: node scripts/set-version.mjs "$KOSH_TAG"
+      - name: Build and bundle app
+        run: |
+          cargo build --locked --release -p kosh-explorer $KOSH_FEATURES
+          sh desktop/mac/make-app.sh "${{ needs.version.outputs.variant }}" target/app
+      - name: Import signing certificate (temporary keychain)
+        id: signing
+        env:
+          KS_MAC_CERT_P12_BASE64: ${{ secrets.KS_MAC_CERT_P12_BASE64 }}
+          KS_MAC_CERT_PASSWORD: ${{ secrets.KS_MAC_CERT_PASSWORD }}
+          KS_MAC_REQUIRE_CERT: ${{ needs.version.outputs.rehearsal != 'true' && github.repository == 'kslabs-apps/kosh-explorer' && 'true' || '' }}
+        run: sh scripts/mac/import-cert.sh
+      - name: Sign app
+        run: sh scripts/mac/sign-app.sh "$KOSH_APP" "$KS_MAC_IDENTITY"
+      - name: Verify designated requirement
+        run: |
+          sh scripts/mac/verify-signed.sh "$KOSH_APP" "$KS_MAC_IDENTITY"
+          echo "Mac signing: $KS_MAC_MODE" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove temporary keychain
+        if: always()
+        run: sh scripts/mac/remove-keychain.sh
+      - name: Verify app version and signature
+        env:
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          got=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$KOSH_APP/Contents/Info.plist")
+          [ "$got" = "$V" ] || { echo "::error::app version $got, expected $V"; exit 1; }
+          codesign --verify --deep --strict "$KOSH_APP"
+      - name: Make disk image
+        run: |
+          mkdir -p release
+          sh desktop/mac/make-dmg.sh "$KOSH_APP" "release/$KOSH_DMG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          compression-level: 0
+          path: release/
+          if-no-files-found: error
+      - name: Verify disk image
+        id: verify
+        uses: kslabs-apps/ks-core/.github/actions/verify-installer@release
+        with:
+          file: release/${{ env.KOSH_DMG }}
+          tag: ${{ needs.version.outputs.tag }}
+          version: ${{ needs.version.outputs.version }}
+          variant: ${{ needs.version.outputs.variant }}
+
+  package-windows:
+    needs: [version, approve, proofs]
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.approve.result == 'success' && needs.proofs.result == 'success' && needs.version.outputs.platform != 'mac' }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      verified: ${{ steps.verify.outputs.verified }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      KOSH_TAG: ${{ needs.version.outputs.tag }}
+      KOSH_MSI: ${{ needs.version.outputs.dev-version && format('kosh-explorer-dev-{0}', needs.version.outputs.dev-version) || format('kosh-explorer-v{0}', needs.version.outputs.version) }}-windows-x64.msi
+      KOSH_NAME: ${{ needs.version.outputs.variant == 'dev' && 'Kosh Explorer DEV' || 'Kosh Explorer' }}
+      KOSH_FEATURES: ${{ needs.version.outputs.variant == 'dev' && '--features kosh-explorer/dev' || '' }}
+      KOSH_BUILD_VERSION: ${{ needs.version.outputs.dev-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.version.outputs.production-commit }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          save-if: ${{ needs.version.outputs.variant == 'prod' }}
+      - name: Faster compile (DEV)
+        if: needs.version.outputs.variant == 'dev'
+        shell: bash
+        run: |
+          echo "CARGO_PROFILE_RELEASE_LTO=off" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+      - name: Set release version
+        run: node scripts/set-version.mjs "$KOSH_TAG"
+      - name: Build and package installer
+        run: |
+          cargo build --locked --release -p kosh-explorer -p kosh-shell $KOSH_FEATURES
+          sh desktop/windows/make-msi.sh "${{ needs.version.outputs.variant }}" "release/$KOSH_MSI"
+      - name: Install, look, uninstall
+        run: sh desktop/windows/test-installer.sh "release/$KOSH_MSI" "$KOSH_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          compression-level: 0
+          path: release/
+          if-no-files-found: error
+      - name: Verify installer
+        id: verify
+        uses: kslabs-apps/ks-core/.github/actions/verify-installer@release
+        with:
+          file: release/${{ env.KOSH_MSI }}
+          tag: ${{ needs.version.outputs.tag }}
+          version: ${{ needs.version.outputs.version }}
+          variant: ${{ needs.version.outputs.variant }}
+
+  publish:
+    needs: [version, approve, proofs, package-mac, package-windows]
+    if: >-
+      ${{ !cancelled()
+      && needs.version.result == 'success'
+      && needs.approve.result == 'success'
+      && needs.proofs.result == 'success'
+      && (needs.version.outputs.platform == 'windows' || needs.package-mac.result == 'success')
+      && (needs.version.outputs.platform == 'mac' || needs.package-windows.result == 'success') }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    secrets: inherit
+    uses: kslabs-apps/ks-core/.github/workflows/tauri-app-release-publish.yml@release
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+      version: ${{ needs.version.outputs.version }}
+      platform: ${{ needs.version.outputs.platform }}
+      rehearsal: ${{ needs.version.outputs.rehearsal }}
+      production-commit: ${{ inputs.production-commit }}
+      ks-utility: ${{ needs.version.outputs.ks-utility }}
+      beta-platforms: "windows"
+      verified: ${{ needs.package-mac.outputs.verified }}${{ needs.package-windows.outputs.verified }}
+      signing: "macOS: signed with the suite's own certificate, not by Apple. Windows: not signed."
+      files: >-
+        ${{ needs.version.outputs.platform != 'windows' && format('{0}-macos-arm64.dmg', needs.version.outputs.dev-version && format('kosh-explorer-dev-{0}', needs.version.outputs.dev-version) || format('kosh-explorer-v{0}', needs.version.outputs.version)) || '' }}
+        ${{ needs.version.outputs.platform != 'mac' && format('{0}-windows-x64.msi', needs.version.outputs.dev-version && format('kosh-explorer-dev-{0}', needs.version.outputs.dev-version) || format('kosh-explorer-v{0}', needs.version.outputs.version)) || '' }}
+      title: Kosh Explorer ${{ needs.version.outputs.heading }}
+      notes: node scripts/release-notes.mjs "$KS_TAG" > notes.md

@@ -13,8 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **GPUI ledger window (`kosh-explorer`):** dual-pane view (`F3`/`F5`/`F6`), tabs (`Cmd/Ctrl+T`, `Cmd/Ctrl+W`, `Ctrl+Tab`), List and Column views, virtualized rows tested for 100k items, custom vector icons, Light/Dark themes, and full EN/HI UI strings with Devanagari-safe line heights.
 - **Safety-first file engine (`kosh-core`):** `#![forbid(unsafe_code)]` engine honoring all F1–F18 rules, atomic temp writes, SHA-256 cross-drive verification via `ks-utility`, bidi display safety, conflict/read-only/permanent-delete modals defaulting to the safe button, and a fixed-code-only failure journal (zero paths/names, 15-day / 5 MB cap).
 - **Platform layer (`kosh-platform`) and Windows helper (`kosh-shell`):** macOS APFS `clonefile(2)` (`CLONE_NOFOLLOW`) zero-copy fast path with `EPERM`/`EXDEV`/`EINVAL`/`ENOTSUP`/`ENOSYS` streaming fallback, `F_NOCACHE`, `SF_DATALESS`, `(dev, ino)` identity, Trash helper, Windows extended `\\?\` paths and hidden-console Recycle Bin helper.
-- **Indexed search and `O(1)` folder sizes:** `FileIndexFinder` backed by `ks-file-index` (`ks-core` v0.42.0) for `<5 ms` global search and instant folder size bars, with safe `WalkFinder` fallback and growing `~size…` / `+` footer totals.
+- **Indexed search and `O(1)` folder sizes:** `FileIndexFinder` backed by `ks-file-index` (`ks-core` v0.42.1) for `<5 ms` global search and instant folder size bars, with safe `WalkFinder` fallback and growing `~size…` / `+` footer totals.
 - **Quick-open, `Space` quick preview, batch rename, and handoffs:** `Cmd/Ctrl+P` palette, zero-subprocess preview pane (text up to 64 KB, images with dimensions, top 20 `.zip` entries, pure-Rust media metadata), atomic two-phase batch rename with in-memory undo, and installed-only KS-Suite context menu handoffs (Karya Code, Agni Forge, JaiPlayer, Potli Zip, terminal).
+- **Manual update check:** Settings › "Check for updates" asks for a newer signed release on demand and shows the answer inline (checking, up to date, newer version available, could not check, DEV build), with a "Download and install" action that verifies the suite signature and SHA-256 before installing. English and Hindi.
+- **Packaging:** macOS `.app` + `.dmg` and Windows per-user `.msi` packaging, version and release-notes scripts, and suite-certificate Mac signing scripts used by `.github/workflows/release.yml`.
 - **Documentation and CI:** bilingual `README.md` / `README.hi.md`, `CHANGELOG.md`, flat dot-key `lang/{en,hi}.json` catalogs, and `.github/workflows/ci.yml` with SHA-pinned actions and required `ci-pass` gate.
 
 ### Fixed
@@ -24,4 +26,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Corrected Hindi `diskFull` wording and aligned Hindi labels with everyday KS-Suite wording.
 
 ### Changed
-- Bumped `ks-utility` and `ks-file-index` workspace dependencies to `ks-core` `v0.42.0`.
+- Bumped `ks-utility` and `ks-file-index` workspace dependencies to `ks-core` `v0.42.1`.

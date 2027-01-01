@@ -28,6 +28,10 @@ pub struct Settings {
     pub show_hidden: bool,
     pub global_hotkey: bool,
     pub journal_enabled: bool,
+    pub auto_check_updates: bool,
+    pub last_update_success: Option<u64>,
+    pub last_update_attempt: Option<u64>,
+    pub update_etag: Option<String>,
     pub pinned: Vec<String>,
     pub saved_tabs: Vec<String>,
 }
@@ -43,6 +47,10 @@ impl Default for Settings {
             show_hidden: false,
             global_hotkey: false,
             journal_enabled: true,
+            auto_check_updates: false,
+            last_update_success: None,
+            last_update_attempt: None,
+            update_etag: None,
             pinned: Vec::new(),
             saved_tabs: Vec::new(),
         }
@@ -89,6 +97,19 @@ impl Settings {
         out.push_str(&format!("show_hidden={}\n", self.show_hidden));
         out.push_str(&format!("global_hotkey={}\n", self.global_hotkey));
         out.push_str(&format!("journal_enabled={}\n", self.journal_enabled));
+        out.push_str(&format!("auto_check_updates={}\n", self.auto_check_updates));
+        if let Some(t) = self.last_update_success {
+            out.push_str(&format!("last_update_success={t}\n"));
+        }
+        if let Some(t) = self.last_update_attempt {
+            out.push_str(&format!("last_update_attempt={t}\n"));
+        }
+        if let Some(etag) = &self.update_etag
+            && !etag.contains('\n')
+            && !etag.contains('\r')
+        {
+            out.push_str(&format!("update_etag={etag}\n"));
+        }
         for p in &self.pinned {
             if !p.contains('\n') && !p.contains('\r') {
                 out.push_str(&format!("pinned={p}\n"));
@@ -148,6 +169,10 @@ impl Settings {
                 "show_hidden" => s.show_hidden = v.trim() == "true",
                 "global_hotkey" => s.global_hotkey = v.trim() == "true",
                 "journal_enabled" => s.journal_enabled = v.trim() != "false",
+                "auto_check_updates" => s.auto_check_updates = v.trim() == "true",
+                "last_update_success" => s.last_update_success = v.trim().parse::<u64>().ok(),
+                "last_update_attempt" => s.last_update_attempt = v.trim().parse::<u64>().ok(),
+                "update_etag" if !v.trim().is_empty() => s.update_etag = Some(v.trim().to_owned()),
                 "pinned" => {
                     if !v.is_empty() {
                         s.pinned.push(v.to_owned());
@@ -172,6 +197,10 @@ mod tests {
             theme: Theme::Dark,
             sort: SortOrder { by: SortBy::Size, descending: true },
             global_hotkey: true,
+            auto_check_updates: true,
+            last_update_success: Some(1_800_000_000),
+            last_update_attempt: Some(1_800_000_123),
+            update_etag: Some("\"abc123\"".into()),
             ..Settings::default()
         };
         s.pinned.push("/Projects".into());

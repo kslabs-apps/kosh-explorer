@@ -9,8 +9,8 @@ authors = ["Kumar Sumit"]
 license = "MIT"
 
 [workspace.dependencies]
-ks-utility = { git = "https://github.com/kslabs-apps/ks-core", tag = "v0.42.0", default-features = false }
-ks-file-index = { git = "https://github.com/kslabs-apps/ks-core", tag = "v0.42.0" }
+ks-utility = { git = "https://github.com/kslabs-apps/ks-core", tag = "v0.42.1", default-features = false }
+ks-file-index = { git = "https://github.com/kslabs-apps/ks-core", tag = "v0.42.1" }
 
 [profile.release]
 opt-level = 3

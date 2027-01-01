@@ -6,6 +6,7 @@ pub mod preview;
 pub mod state;
 pub mod strings;
 pub mod theme;
+pub mod updates;
 pub mod window;
 
 #[cfg(test)]

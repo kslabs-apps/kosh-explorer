@@ -249,11 +249,11 @@ mod tests {
     #[test]
     fn windows_extended_paths_f17() {
         assert_eq!(windows_extended_path(r"C:\Work\file.txt"), r"\\?\C:\Work\file.txt");
-        assert_eq!(windows_extended_path(r"C:\Work/sub\file.txt"), r"\\?\C:\Work\sub\file.txt"); // issue: KE-001
+        assert_eq!(windows_extended_path(r"C:\Work/sub\file.txt"), r"\\?\C:\Work\sub\file.txt");
         assert_eq!(windows_extended_path(r"\\?\C:\Work"), r"\\?\C:\Work");
-        assert_eq!(windows_extended_path(r"\\?\C:\Work/sub"), r"\\?\C:\Work\sub"); // issue: KE-001
+        assert_eq!(windows_extended_path(r"\\?\C:\Work/sub"), r"\\?\C:\Work\sub");
         assert_eq!(windows_extended_path(r"\\server\share\dir"), r"\\?\UNC\server\share\dir");
-        assert_eq!(windows_extended_path(r"\\server\share/dir"), r"\\?\UNC\server\share\dir"); // issue: KE-001
+        assert_eq!(windows_extended_path(r"\\server\share/dir"), r"\\?\UNC\server\share\dir");
         assert_eq!(strip_windows_extended(r"\\?\UNC\server\share"), r"\\server\share");
         assert_eq!(strip_windows_extended(r"\\?\C:\Work"), r"C:\Work");
     }
