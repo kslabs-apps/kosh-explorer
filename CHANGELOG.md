@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2027-01-02
+
+### Fixed
+- **Duplicate targets in one job (`KE-012`, Spec 113 X1):** Track post-write file/link identities (`Meta.id`, with canonicalized `(parent, name)` fallback where no file ID is available) on the job context so duplicate sources (including under "Replace, apply to all", single Replace, case-only differences, NFC/NFD `é`, and colliding files or symlinks inside merged folders) automatically keep both instead of overwriting the output just written by the same job. Folders continue to merge, `"Skip all"` continues to skip, and `ops::Report::renamed` lists every renamed file.
+- **Wave 8 & Wave 10 safety/correctness fixes included since `v0.1.1`:** Selection/cursor remap across size sorts (`KE-003`), guarded file-list shortcuts (`KE-004`), exFAT/FAT32 `rename_new` fallback (`KE-005`), case-only rename distinct-target guard and batch-rename recovery manifest (`KE-006`), `ShellExecuteW` open/terminal without `cmd /C start` (`KE-007`), real-fault journal callers (`KE-008`), Quick-Open root indexing and bounded fallback (`KE-009`), async generation guards (`KE-010`), and cumulative copy/hash progress ticks (`KE-011`).
+
+### Changed
+- **Own-computer release builds (`D121`):** Added `release-build.json` and wired `.github/workflows/release.yml` to build macOS and Windows release packages on our own M5 Mac and `Sumit-PC` (`KS_BUILD_PLACE=own`), with zero Windows compile jobs on GitHub and `own-release-publish.yml` handling draft verification, signature, and publish.
+
 ## [0.1.1] - 2027-01-01
 
 ### Fixed

@@ -3,13 +3,14 @@
 //! No window, no threads of its own: takes a [`Job`], an [`Fs`], a [`Decide`] callback, and a
 //! [`Progress`] callback, and returns a [`Report`].
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::fsys::{
-    Bin, Fs, Kind, Meta, MetadataKind, ReparseKind, UnreadableEntry, temp_part_name,
+    Bin, FileId, Fs, Kind, Meta, MetadataKind, ReparseKind, UnreadableEntry, temp_part_name,
     temp_rename_name,
 };
 use crate::names::{self, BadName};
@@ -140,11 +141,20 @@ pub struct MetadataWarning {
     pub kind: MetadataKind,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenamedItem {
+    pub source: PathBuf,
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub completed: u64,
     pub bytes_copied: u64,
     pub skipped: Vec<SkippedItem>,
+    /// Files and links saved under an alternate name (for example auto-`KeepBoth` on duplicate targets written by this job, KE-012).
+    pub renamed: Vec<RenamedItem>,
     /// Metadata (e.g., xattrs/tags/quarantine/ADS) that could not be preserved for a copied/moved file.
     pub metadata_warnings: Vec<MetadataWarning>,
     pub cancelled: bool,
@@ -166,6 +176,16 @@ struct Ctx<'a> {
     report: Report,
     conflict_all: Option<ConflictDefault>,
     windows_rules: bool,
+    /// Post-write OS file IDs of files/links placed by this job (KE-012).
+    written_ids: HashSet<FileId>,
+    /// Fallback canonical `(parent, name)` keys for filesystems that do not report `Meta.id` (KE-012).
+    written_keys: HashSet<(PathBuf, String)>,
+}
+
+enum WrittenCollision {
+    NotWritten,
+    Skip,
+    KeepBoth(PathBuf),
 }
 
 #[derive(Clone, Copy)]
@@ -197,6 +217,60 @@ impl<'a> Ctx<'a> {
     fn skip(&mut self, path: &Path, reason: SkipReason) {
         self.report.skipped.push(SkippedItem { path: path.to_path_buf(), reason });
     }
+
+    fn is_written_by_job(&self, target: &Path, dst_meta: &Meta, case_insensitive: bool) -> bool {
+        if let Some(id) = dst_meta.id {
+            return self.written_ids.contains(&id);
+        }
+        canonical_entry_key(self.fs, target, case_insensitive)
+            .is_some_and(|k| self.written_keys.contains(&k))
+    }
+
+    fn record_written(&mut self, dest_path: &Path, case_insensitive: bool) {
+        if let Ok(meta) = self.fs.meta(dest_path)
+            && let Some(id) = meta.id
+        {
+            self.written_ids.insert(id);
+            return;
+        }
+        if let Some(key) = canonical_entry_key(self.fs, dest_path, case_insensitive) {
+            self.written_keys.insert(key);
+        }
+    }
+
+    fn resolve_written_collision(
+        &mut self,
+        dest_dir: &Path,
+        target: &Path,
+        dst_meta: &Meta,
+        is_folder: bool,
+        case_insensitive: bool,
+    ) -> WrittenCollision {
+        if !self.is_written_by_job(target, dst_meta, case_insensitive) {
+            return WrittenCollision::NotWritten;
+        }
+        if matches!(self.conflict_all, Some(ConflictDefault::Skip)) {
+            return WrittenCollision::Skip;
+        }
+        let alt = find_free_name(
+            self.fs,
+            dest_dir,
+            target.file_name().unwrap_or_default(),
+            is_folder,
+            self.windows_rules,
+        );
+        WrittenCollision::KeepBoth(alt)
+    }
+
+    fn record_renamed(&mut self, source: &Path, from: &Path, to: &Path) {
+        if from != to {
+            self.report.renamed.push(RenamedItem {
+                source: source.to_path_buf(),
+                from: from.to_path_buf(),
+                to: to.to_path_buf(),
+            });
+        }
+    }
 }
 
 /// Runs a file operation job synchronously on the caller's worker thread.
@@ -223,6 +297,8 @@ pub fn run(
         report: Report::default(),
         conflict_all: None,
         windows_rules,
+        written_ids: HashSet::new(),
+        written_keys: HashSet::new(),
     };
 
     match job {
@@ -614,6 +690,30 @@ fn move_same_volume(
             merge_folder(ctx, src, dest_dir, target, true, case_insensitive);
             return;
         }
+        match ctx.resolve_written_collision(
+            dest_dir,
+            target,
+            &dm,
+            src_meta.kind == Kind::Folder,
+            case_insensitive,
+        ) {
+            WrittenCollision::Skip => {
+                ctx.skip(src, SkipReason::UserSkipped);
+                return;
+            }
+            WrittenCollision::KeepBoth(alt) => {
+                match ctx.fs.rename_new(src, &alt) {
+                    Ok(()) => {
+                        ctx.record_written(&alt, case_insensitive);
+                        ctx.record_renamed(src, target, &alt);
+                        ctx.report.completed += 1;
+                    }
+                    Err(e) => ctx.skip(src, map_io_reason(&e)),
+                }
+                return;
+            }
+            WrittenCollision::NotWritten => {}
+        }
         match resolve_conflict(ctx, src, target, &dm) {
             ConflictChoice::Skip => {
                 ctx.skip(src, SkipReason::UserSkipped);
@@ -626,7 +726,11 @@ fn move_same_volume(
             ConflictChoice::KeepBoth => {
                 let alt = find_free_name(ctx.fs, dest_dir, target.file_name().unwrap_or_default(), src_meta.kind == Kind::Folder, ctx.windows_rules);
                 match ctx.fs.rename_new(src, &alt) {
-                    Ok(()) => ctx.report.completed += 1,
+                    Ok(()) => {
+                        ctx.record_written(&alt, case_insensitive);
+                        ctx.record_renamed(src, target, &alt);
+                        ctx.report.completed += 1;
+                    }
                     Err(e) => ctx.skip(src, map_io_reason(&e)),
                 }
                 return;
@@ -641,7 +745,10 @@ fn move_same_volume(
                     let _ = ctx.fs.set_readonly(target, false);
                 }
                 match ctx.fs.replace(src, target) {
-                    Ok(()) => ctx.report.completed += 1,
+                    Ok(()) => {
+                        ctx.record_written(target, case_insensitive);
+                        ctx.report.completed += 1;
+                    }
                     Err(e) => {
                         if dm.readonly {
                             let _ = ctx.fs.set_readonly(target, true);
@@ -655,7 +762,10 @@ fn move_same_volume(
     }
 
     match ctx.fs.rename_new(src, target) {
-        Ok(()) => ctx.report.completed += 1,
+        Ok(()) => {
+            ctx.record_written(target, case_insensitive);
+            ctx.report.completed += 1;
+        }
         Err(e) => ctx.skip(src, map_io_reason(&e)),
     }
 }
@@ -870,19 +980,28 @@ fn copy_or_move_link(
             ctx.skip(src, SkipReason::SameFile);
             return;
         }
-        match resolve_conflict(ctx, src, target, &dm) {
-            ConflictChoice::Skip => {
+        match ctx.resolve_written_collision(dest_dir, target, &dm, false, case_insensitive) {
+            WrittenCollision::Skip => {
                 ctx.skip(src, SkipReason::UserSkipped);
                 return;
             }
-            ConflictChoice::Cancel => {
-                ctx.report.cancelled = true;
-                return;
+            WrittenCollision::KeepBoth(alt) => {
+                final_target = alt;
             }
-            ConflictChoice::KeepBoth => {
-                final_target = find_free_name(ctx.fs, dest_dir, target.file_name().unwrap_or_default(), false, ctx.windows_rules);
-            }
-            ConflictChoice::Replace => replacing = Some(dm),
+            WrittenCollision::NotWritten => match resolve_conflict(ctx, src, target, &dm) {
+                ConflictChoice::Skip => {
+                    ctx.skip(src, SkipReason::UserSkipped);
+                    return;
+                }
+                ConflictChoice::Cancel => {
+                    ctx.report.cancelled = true;
+                    return;
+                }
+                ConflictChoice::KeepBoth => {
+                    final_target = find_free_name(ctx.fs, dest_dir, target.file_name().unwrap_or_default(), false, ctx.windows_rules);
+                }
+                ConflictChoice::Replace => replacing = Some(dm),
+            },
         }
     }
 
@@ -909,6 +1028,8 @@ fn copy_or_move_link(
         ctx.skip(src, map_io_reason(&e));
         return;
     }
+    ctx.record_written(&final_target, case_insensitive);
+    ctx.record_renamed(src, target, &final_target);
     if is_move
         && let Err(e) = ctx.fs.remove_link(src, src_meta.reparse)
     {
@@ -979,26 +1100,41 @@ fn copy_or_move_file(
                 }
             }
         } else {
-            match resolve_conflict(ctx, src, target, &dm) {
-                ConflictChoice::Skip => {
+            match ctx.resolve_written_collision(
+                dest_dir,
+                target,
+                &dm,
+                false,
+                dst_vol.case_insensitive,
+            ) {
+                WrittenCollision::Skip => {
                     ctx.skip(src, SkipReason::UserSkipped);
                     return;
                 }
-                ConflictChoice::Cancel => {
-                    ctx.report.cancelled = true;
-                    return;
+                WrittenCollision::KeepBoth(alt) => {
+                    final_target = alt;
                 }
-                ConflictChoice::KeepBoth => {
-                    final_target = find_free_name(ctx.fs, dest_dir, target.file_name().unwrap_or_default(), false, ctx.windows_rules);
-                }
-                ConflictChoice::Replace => {
-                    // F14: explicit prompt for read-only target, never skipped by apply_all!
-                    if dm.readonly && !confirm_readonly(ctx, &final_target, ReadOnlyAction::Replace) {
-                        ctx.skip(src, SkipReason::ReadOnlyDeclined);
+                WrittenCollision::NotWritten => match resolve_conflict(ctx, src, target, &dm) {
+                    ConflictChoice::Skip => {
+                        ctx.skip(src, SkipReason::UserSkipped);
                         return;
                     }
-                    replacing = Some(dm);
-                }
+                    ConflictChoice::Cancel => {
+                        ctx.report.cancelled = true;
+                        return;
+                    }
+                    ConflictChoice::KeepBoth => {
+                        final_target = find_free_name(ctx.fs, dest_dir, target.file_name().unwrap_or_default(), false, ctx.windows_rules);
+                    }
+                    ConflictChoice::Replace => {
+                        // F14: explicit prompt for read-only target, never skipped by apply_all!
+                        if dm.readonly && !confirm_readonly(ctx, &final_target, ReadOnlyAction::Replace) {
+                            ctx.skip(src, SkipReason::ReadOnlyDeclined);
+                            return;
+                        }
+                        replacing = Some(dm);
+                    }
+                },
             }
         }
     }
@@ -1199,6 +1335,9 @@ fn copy_or_move_file(
         }
         return;
     }
+
+    ctx.record_written(&final_target, dst_vol.case_insensitive);
+    ctx.record_renamed(src, target, &final_target);
 
     // F2: Only delete source AFTER target is durably placed & verified!
     if is_move {

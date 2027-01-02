@@ -79,7 +79,7 @@ jobs:
 
   package-mac:
     needs: [version, proofs]
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.version.outputs.platform != 'windows'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (vars.KS_BUILD_PLACE || 'github') != 'own' && needs.version.outputs.platform != 'windows'
     runs-on: macos-15
     timeout-minutes: 45
     environment: ${{ needs.version.outputs.rehearsal != 'true' && 'production' || '' }}
@@ -160,7 +160,7 @@ jobs:
 
   package-windows:
     needs: [version, approve, proofs]
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.approve.result == 'success' && needs.proofs.result == 'success' && needs.version.outputs.platform != 'mac' }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (vars.KS_BUILD_PLACE || 'github') != 'own' && needs.approve.result == 'success' && needs.proofs.result == 'success' && needs.version.outputs.platform != 'mac' }}
     runs-on: windows-2025
     timeout-minutes: 45
     permissions:
@@ -220,6 +220,7 @@ jobs:
     needs: [version, approve, proofs, package-mac, package-windows]
     if: >-
       ${{ !cancelled()
+      && (vars.KS_BUILD_PLACE || 'github') != 'own'
       && needs.version.result == 'success'
       && needs.approve.result == 'success'
       && needs.proofs.result == 'success'
@@ -246,3 +247,29 @@ jobs:
         ${{ needs.version.outputs.platform != 'mac' && format('{0}-windows-x64.msi', needs.version.outputs.dev-version && format('kosh-explorer-dev-{0}', needs.version.outputs.dev-version) || format('kosh-explorer-v{0}', needs.version.outputs.version)) || '' }}
       title: Kosh Explorer ${{ needs.version.outputs.heading }}
       notes: node scripts/release-notes.mjs "$KS_TAG" > notes.md
+
+  # D121: when KS_BUILD_PLACE == 'own', macOS and Windows packages are built on our own M5 Mac
+  # and Sumit-PC via release-build.mjs + release-build.json (0 compile jobs on GitHub).
+  # own-release-publish.yml verifies the pre-uploaded draft, verifies the Windows MSI on a clean
+  # runner, signs SHA256SUMS.sig, publishes the draft, and tells the site.
+  publish-own:
+    needs: [version, approve, proofs]
+    if: >-
+      ${{ !cancelled()
+      && (vars.KS_BUILD_PLACE || 'github') == 'own'
+      && needs.version.result == 'success'
+      && needs.approve.result == 'success'
+      && needs.proofs.result == 'success' }}
+    permissions:
+      contents: write
+      statuses: read
+    secrets: inherit
+    uses: kslabs-apps/ks-core/.github/workflows/own-release-publish.yml@release
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+      version: ${{ needs.version.outputs.version }}
+      platform: ${{ needs.version.outputs.platform }}
+      rehearsal: ${{ needs.version.outputs.rehearsal == 'true' }}
+      ks-utility: ${{ needs.version.outputs.ks-utility }}
+      notes: node scripts/release-notes.mjs "$KS_TAG" --own --ks-utility "$KS_UTILITY" --signing "macOS: signed with the suite's own certificate, not by Apple. Windows: not signed." > notes.md
+      windows-test: CI=true sh desktop/windows/test-installer.sh "$KS_FILE" "Kosh Explorer"
