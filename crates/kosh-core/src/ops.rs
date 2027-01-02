@@ -413,6 +413,21 @@ fn run_rename(ctx: &mut Ctx<'_>, source: &Path, new_name: &str, windows_rules: b
 
     // F6: Case-only rename (`Readme` -> `README`).
     if case_only {
+        let needs_two_step = vol.as_ref().is_some_and(|v| v.needs_two_step_case_rename);
+        let two_step_rename = |ctx: &mut Ctx<'_>| {
+            let tmp = parent.join(temp_rename_name(next_nonce()));
+            if let Err(e) = ctx.fs.rename_new(source, &tmp) {
+                ctx.skip(source, map_io_reason(&e));
+                return;
+            }
+            if let Err(e) = ctx.fs.rename_new(&tmp, &target) {
+                // Roll back step 1 so original name is never left under temp name!
+                let _ = ctx.fs.rename_new(&tmp, source);
+                ctx.skip(source, map_io_reason(&e));
+                return;
+            }
+            ctx.report.completed += 1;
+        };
         // A13: Only replace when `target` does not exist OR both paths resolve to the exact same
         // file identity (dev/ino on Unix, volume/file index on Windows). Otherwise `readme -> README`
         // on a case-sensitive volume would silently destroy a distinct `README`.
@@ -424,20 +439,8 @@ fn run_rename(ctx: &mut Ctx<'_>, source: &Path, new_name: &str, windows_rules: b
                     ctx.skip(source, SkipReason::Io(io::ErrorKind::AlreadyExists));
                     return;
                 }
-                let needs_two_step = vol.as_ref().is_some_and(|v| v.needs_two_step_case_rename);
                 if needs_two_step {
-                    let tmp = parent.join(temp_rename_name(next_nonce()));
-                    if let Err(e) = ctx.fs.rename_new(source, &tmp) {
-                        ctx.skip(source, map_io_reason(&e));
-                        return;
-                    }
-                    if let Err(e) = ctx.fs.rename_new(&tmp, &target) {
-                        // Roll back step 1 so original name is never left under temp name!
-                        let _ = ctx.fs.rename_new(&tmp, source);
-                        ctx.skip(source, map_io_reason(&e));
-                        return;
-                    }
-                    ctx.report.completed += 1;
+                    two_step_rename(ctx);
                     return;
                 }
                 match ctx.fs.replace(source, &target) {
@@ -447,22 +450,16 @@ fn run_rename(ctx: &mut Ctx<'_>, source: &Path, new_name: &str, windows_rules: b
                     }
                     Err(_) => {
                         // Fallback to two-step rename if direct case rename failed.
-                        let tmp = parent.join(temp_rename_name(next_nonce()));
-                        if let Err(e) = ctx.fs.rename_new(source, &tmp) {
-                            ctx.skip(source, map_io_reason(&e));
-                            return;
-                        }
-                        if let Err(e) = ctx.fs.rename_new(&tmp, &target) {
-                            let _ = ctx.fs.rename_new(&tmp, source);
-                            ctx.skip(source, map_io_reason(&e));
-                            return;
-                        }
-                        ctx.report.completed += 1;
+                        two_step_rename(ctx);
                         return;
                     }
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if needs_two_step {
+                    two_step_rename(ctx);
+                    return;
+                }
                 // Target absent (e.g. case-sensitive volume): atomic non-replacing rename.
                 match ctx.fs.rename_new(source, &target) {
                     Ok(()) => ctx.report.completed += 1,
