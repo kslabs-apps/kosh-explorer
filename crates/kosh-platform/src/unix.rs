@@ -278,6 +278,7 @@ impl Fs for RealFs {
             .open(to)?;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; 256 * 1024];
+        let mut done = 0u64;
         loop {
             let n = src.read(&mut buf)?;
             if n == 0 {
@@ -285,7 +286,8 @@ impl Fs for RealFs {
             }
             hasher.update(&buf[..n]);
             dst.write_all(&buf[..n])?;
-            if !tick(n as u64) {
+            done = done.saturating_add(n as u64);
+            if !tick(done) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted));
             }
         }

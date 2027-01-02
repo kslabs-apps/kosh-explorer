@@ -6,7 +6,7 @@
 //! - Polish #2: bottom scroll padding in the right pane when the floating progress pill is visible.
 //! - Polish #3: inline `This folder / Everywhere` scope toggle in search mode.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,7 +31,12 @@ use kosh_core::settings::{Language, Settings, Theme};
 use kosh_core::sort::SortBy;
 use kosh_core::tabs::ViewMode;
 use kosh_core::text::Key as CoreKey;
-use kosh_platform::{FileIndexFinder, RealFs};
+use kosh_platform::{FileIndexFinder, Pace, RealFs};
+
+/// Maximum directories visited during Quick-Open (`Cmd+P`) bounded live walk fallback.
+const QUICK_WALK_MAX_DIRS: usize = 256;
+/// Maximum results shown in Quick-Open (`Cmd+P`).
+const QUICK_RESULT_LIMIT: usize = 40;
 
 use crate::icons::{self, Icon, kind_icon_for};
 use crate::ledger::{self, NoteKind};
@@ -178,6 +183,11 @@ pub struct KoshWindow {
     search_cancel: Arc<AtomicBool>,
     quick_cancel: Arc<AtomicBool>,
     preview_cancel: Arc<AtomicBool>,
+    left_load_gen: u64,
+    right_load_gen: u64,
+    search_gen: u64,
+    quick_gen: u64,
+    indexed_roots: HashSet<PathBuf>,
     finder: Option<Arc<FileIndexFinder>>,
     /// Skip real disk reads in synthetic unit/UI tests.
     skip_disk_io: bool,
@@ -217,6 +227,11 @@ impl KoshWindow {
             search_cancel: Arc::new(AtomicBool::new(false)),
             quick_cancel: Arc::new(AtomicBool::new(false)),
             preview_cancel: Arc::new(AtomicBool::new(false)),
+            left_load_gen: 0,
+            right_load_gen: 0,
+            search_gen: 0,
+            quick_gen: 0,
+            indexed_roots: HashSet::new(),
             finder,
             skip_disk_io: false,
             update_status: crate::updates::Status::Idle,
@@ -248,6 +263,11 @@ impl KoshWindow {
             search_cancel: Arc::new(AtomicBool::new(false)),
             quick_cancel: Arc::new(AtomicBool::new(false)),
             preview_cancel: Arc::new(AtomicBool::new(false)),
+            left_load_gen: 0,
+            right_load_gen: 0,
+            search_gen: 0,
+            quick_gen: 0,
+            indexed_roots: HashSet::new(),
             finder: None,
             skip_disk_io: true,
             update_status: crate::updates::Status::Idle,
@@ -463,28 +483,196 @@ impl KoshWindow {
         .detach();
     }
 
-    fn load_pane(&mut self, right: bool, path: PathBuf, cx: &mut Context<Self>) {
-        if self.skip_disk_io {
-            self.state.pane_data_mut(right).path = path;
-            cx.notify();
-            return;
-        }
-        let sort = self.state.settings.sort;
-        let show_hidden = self.state.settings.show_hidden;
-        let target = path.clone();
-
-        // Cancel any previous folder-sizing walk for this pane.
+    /// Starts an async pane load generation and cancels any previous walk for that pane (C2).
+    pub fn begin_pane_load(&mut self, right: bool) -> (u64, Arc<AtomicBool>) {
+        let req_gen = if right {
+            self.right_load_gen = self.right_load_gen.wrapping_add(1);
+            self.right_load_gen
+        } else {
+            self.left_load_gen = self.left_load_gen.wrapping_add(1);
+            self.left_load_gen
+        };
         let prev_cancel = if right {
             std::mem::replace(&mut self.right_size_cancel, Arc::new(AtomicBool::new(false)))
         } else {
             std::mem::replace(&mut self.left_size_cancel, Arc::new(AtomicBool::new(false)))
         };
         prev_cancel.store(true, Ordering::Relaxed);
-        let size_cancel = if right {
+        let cancel = if right {
             self.right_size_cancel.clone()
         } else {
             self.left_size_cancel.clone()
         };
+        (req_gen, cancel)
+    }
+
+    pub fn is_pane_load_current(&self, right: bool, req_gen: u64) -> bool {
+        if right {
+            self.right_load_gen == req_gen
+        } else {
+            self.left_load_gen == req_gen
+        }
+    }
+
+    /// Applies a finished folder listing only if `req_gen` is still the active load for that pane (C2).
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_pane_load(
+        &mut self,
+        right: bool,
+        req_gen: u64,
+        path: PathBuf,
+        listed: std::io::Result<Vec<kosh_core::fsys::Entry>>,
+        indexed_sums: Option<Vec<(std::ffi::OsString, u64)>>,
+        sort: kosh_core::sort::SortOrder,
+        show_hidden: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_pane_load_current(right, req_gen) {
+            return false;
+        }
+        let data = self.state.pane_data_mut(right);
+        match listed {
+            Ok(entries) => {
+                data.set_entries(path.clone(), entries, sort, show_hidden);
+                if let Some(sums) = indexed_sums {
+                    data.apply_indexed_folder_sizes(sums);
+                }
+            }
+            Err(e) => {
+                if let Some(code) = event_code_for_io_error(&e) {
+                    self.record_fault(code);
+                }
+                let data = self.state.pane_data_mut(right);
+                data.path = path.clone();
+                data.rows.clear();
+                data.load_error = Some(e.to_string());
+            }
+        }
+        if self.state.active_view() == ViewMode::Columns && !right {
+            self.refresh_columns_sync();
+        }
+        if self.state.preview_open {
+            self.refresh_preview(cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Applies a background folder-size update only if `req_gen` is still current for that pane (C2).
+    pub fn apply_folder_size_if_current(
+        &mut self,
+        right: bool,
+        req_gen: u64,
+        name: std::ffi::OsString,
+        bytes: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_pane_load_current(right, req_gen) {
+            return false;
+        }
+        self.state
+            .pane_data_mut(right)
+            .update_folder_size(name, bytes, false);
+        cx.notify();
+        true
+    }
+
+    /// Marks folder sizing done only if `req_gen` is still current for that pane (C2).
+    pub fn mark_pane_sizing_done_if_current(
+        &mut self,
+        right: bool,
+        req_gen: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_pane_load_current(right, req_gen) {
+            return false;
+        }
+        self.state.pane_data_mut(right).mark_sizing_done();
+        cx.notify();
+        true
+    }
+
+    /// Starts an async search generation and cancels any previous search task (C2).
+    pub fn begin_search(&mut self) -> (u64, Arc<AtomicBool>) {
+        self.search_gen = self.search_gen.wrapping_add(1);
+        let prev = std::mem::replace(&mut self.search_cancel, Arc::new(AtomicBool::new(false)));
+        prev.store(true, Ordering::Relaxed);
+        (self.search_gen, self.search_cancel.clone())
+    }
+
+    /// Applies search hits only if `req_gen` is still the latest active search request (C2).
+    pub fn finish_search(
+        &mut self,
+        req_gen: u64,
+        hits: Vec<SearchHit>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.search_gen != req_gen {
+            return false;
+        }
+        self.state.search_hits = hits;
+        self.state.search_running = false;
+        cx.notify();
+        true
+    }
+
+    /// Starts an async Quick-Open (`Cmd+P`) generation and cancels any previous task (C2).
+    pub fn begin_quick_search(&mut self) -> (u64, Arc<AtomicBool>) {
+        self.quick_gen = self.quick_gen.wrapping_add(1);
+        let prev = std::mem::replace(&mut self.quick_cancel, Arc::new(AtomicBool::new(false)));
+        prev.store(true, Ordering::Relaxed);
+        (self.quick_gen, self.quick_cancel.clone())
+    }
+
+    /// Applies Quick-Open hits only if `req_gen` is still the latest active request (C2).
+    pub fn finish_quick_search(
+        &mut self,
+        req_gen: u64,
+        hits: Vec<SearchHit>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.quick_gen != req_gen {
+            return false;
+        }
+        self.state.quick_hits = hits;
+        self.state.quick_cursor = 0;
+        cx.notify();
+        true
+    }
+
+    /// Registers and politely scans `root` in the background, deduplicated per root (C1).
+    fn schedule_index_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if self.skip_disk_io {
+            return;
+        }
+        let Some(finder) = self.finder.clone() else {
+            return;
+        };
+        if self.indexed_roots.iter().any(|existing| root.starts_with(existing)) {
+            return;
+        }
+        self.indexed_roots.insert(root.clone());
+        cx.background_executor()
+            .spawn(async move {
+                if finder.is_scanned(&root) {
+                    return;
+                }
+                let _ = finder.ensure_root_scanned(&root, Pace::Quiet);
+            })
+            .detach();
+    }
+
+    fn load_pane(&mut self, right: bool, path: PathBuf, cx: &mut Context<Self>) {
+        let (req_gen, size_cancel) = self.begin_pane_load(right);
+        if self.skip_disk_io {
+            self.state.pane_data_mut(right).path = path;
+            cx.notify();
+            return;
+        }
+        self.schedule_index_root(path.clone(), cx);
+        let sort = self.state.settings.sort;
+        let show_hidden = self.state.settings.show_hidden;
+        let target = path.clone();
         let finder = self.finder.clone();
 
         cx.spawn(async move |this, cx| {
@@ -497,6 +685,9 @@ impl KoshWindow {
                     (listed, sums)
                 })
                 .await;
+            if size_cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let has_indexed_sums = indexed_sums.is_some();
             let folders: Vec<(std::ffi::OsString, PathBuf)> = if has_indexed_sums {
                 Vec::new()
@@ -510,33 +701,14 @@ impl KoshWindow {
                     Err(_) => Vec::new(),
                 }
             };
-            let _ = this.update(cx, |this, cx| {
-                let data = this.state.pane_data_mut(right);
-                match listed {
-                    Ok(entries) => {
-                        data.set_entries(path.clone(), entries, sort, show_hidden);
-                        if let Some(sums) = indexed_sums {
-                            data.apply_indexed_folder_sizes(sums);
-                        }
-                    }
-                    Err(e) => {
-                        if let Some(code) = event_code_for_io_error(&e) {
-                            this.record_fault(code);
-                        }
-                        let data = this.state.pane_data_mut(right);
-                        data.path = path.clone();
-                        data.rows.clear();
-                        data.load_error = Some(e.to_string());
-                    }
-                }
-                if this.state.active_view() == ViewMode::Columns && !right {
-                    this.refresh_columns_sync();
-                }
-                if this.state.preview_open {
-                    this.refresh_preview(cx);
-                }
-                cx.notify();
-            });
+            let applied = this
+                .update(cx, |this, cx| {
+                    this.finish_pane_load(right, req_gen, path, listed, indexed_sums, sort, show_hidden, cx)
+                })
+                .unwrap_or(false);
+            if !applied {
+                return;
+            }
 
             // Background growing folder sizes fallback (unindexed roots only): never follows links or cloud placeholders (F7, F16).
             if !folders.is_empty() {
@@ -552,16 +724,17 @@ impl KoshWindow {
                     if size_cancel.load(Ordering::Relaxed) {
                         return;
                     }
-                    let _ = this.update(cx, |this, cx| {
-                        this.state
-                            .pane_data_mut(right)
-                            .update_folder_size(name, bytes, false);
-                        cx.notify();
-                    });
+                    let keep = this
+                        .update(cx, |this, cx| {
+                            this.apply_folder_size_if_current(right, req_gen, name, bytes, cx)
+                        })
+                        .unwrap_or(false);
+                    if !keep {
+                        return;
+                    }
                 }
                 let _ = this.update(cx, |this, cx| {
-                    this.state.pane_data_mut(right).mark_sizing_done();
-                    cx.notify();
+                    this.mark_pane_sizing_done_if_current(right, req_gen, cx);
                 });
             }
         })
@@ -615,8 +788,7 @@ impl KoshWindow {
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
         let raw = self.state.search_query.trim().to_owned();
-        let prev = std::mem::replace(&mut self.search_cancel, Arc::new(AtomicBool::new(false)));
-        prev.store(true, Ordering::Relaxed);
+        let (req_gen, cancel) = self.begin_search();
         if raw.is_empty() {
             self.state.search_hits.clear();
             self.state.search_running = false;
@@ -632,7 +804,6 @@ impl KoshWindow {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| self.state.tabs.active_pane().current().path.clone()),
         };
-        let cancel = self.search_cancel.clone();
         let finder = self.finder.clone();
         let show_hidden = self.state.settings.show_hidden;
         let mut query = query;
@@ -640,43 +811,44 @@ impl KoshWindow {
         self.state.search_running = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
+            let cancel_bg = cancel.clone();
             let hits = cx
                 .background_executor()
                 .spawn(async move {
                     if let Some(idx) = finder {
-                        idx.search(&query, &root, 500, &cancel)
+                        idx.search(&query, &root, 500, &cancel_bg)
                     } else {
                         let walker = WalkFinder { fs: &RealFs };
-                        walker.search(&query, &root, 500, &cancel)
+                        walker.search(&query, &root, 500, &cancel_bg)
                     }
                 })
                 .await;
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let _ = this.update(cx, |this, cx| {
-                this.state.search_hits = hits;
-                this.state.search_running = false;
-                cx.notify();
+                this.finish_search(req_gen, hits, cx);
             });
         })
         .detach();
     }
 
-    fn run_quick_search(&mut self, cx: &mut Context<Self>) {
+    pub fn run_quick_search(&mut self, cx: &mut Context<Self>) {
         let raw = self.state.quick_query.trim().to_owned();
-        let prev = std::mem::replace(&mut self.quick_cancel, Arc::new(AtomicBool::new(false)));
-        prev.store(true, Ordering::Relaxed);
+        let (req_gen, cancel) = self.begin_quick_search();
         self.state.quick_cursor = 0;
 
-        if self.skip_disk_io || self.finder.is_none() {
-            // Instant local filter over current folder rows when unindexed or synthetic.
+        if self.skip_disk_io || raw.is_empty() || self.finder.is_none() {
+            // Instant local filter over current folder rows when synthetic, empty query, or unindexed.
             let q = raw.to_lowercase();
             let dir = self.state.active_data().path.clone();
-            self.state.quick_hits = self
+            let mut hits: Vec<SearchHit> = self
                 .state
                 .active_data()
                 .rows
                 .iter()
                 .filter(|r| q.is_empty() || r.display_name.to_lowercase().contains(&q))
-                .take(40)
+                .take(QUICK_RESULT_LIMIT)
                 .map(|r| SearchHit {
                     name: r.os_name.clone(),
                     place: dir.clone(),
@@ -687,31 +859,80 @@ impl KoshWindow {
                     cloud_only: r.cloud_only,
                 })
                 .collect();
+            if self.skip_disk_io || raw.is_empty() || hits.len() >= QUICK_RESULT_LIMIT {
+                self.state.quick_hits = hits;
+                cx.notify();
+                return;
+            }
+            // When unindexed and a query is typed, also run a bounded live walk in the background.
+            let active_dir = dir;
+            let show_hidden = self.state.settings.show_hidden;
+            self.state.quick_hits = std::mem::take(&mut hits);
             cx.notify();
+            cx.spawn(async move |this, cx| {
+                let cancel_bg = cancel.clone();
+                let walked = cx
+                    .background_executor()
+                    .spawn(async move {
+                        bounded_quick_walk(
+                            &RealFs,
+                            &active_dir,
+                            &raw,
+                            show_hidden,
+                            QUICK_RESULT_LIMIT,
+                            QUICK_WALK_MAX_DIRS,
+                            &cancel_bg,
+                        )
+                    })
+                    .await;
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.finish_quick_search(req_gen, walked, cx);
+                });
+            })
+            .detach();
             return;
         }
 
-        if raw.is_empty() {
-            self.state.quick_hits.clear();
-            cx.notify();
-            return;
-        }
+        let active_dir = self.state.active_data().path.clone();
+        self.schedule_index_root(active_dir.clone(), cx);
         let finder = self.finder.clone();
         let show_hidden = self.state.settings.show_hidden;
-        let cancel = self.quick_cancel.clone();
         cx.spawn(async move |this, cx| {
+            let cancel_bg = cancel.clone();
             let hits = cx
                 .background_executor()
                 .spawn(async move {
-                    finder
-                        .map(|f| f.search_quick(&raw, show_hidden, 40, &cancel))
-                        .unwrap_or_default()
+                    let Some(f) = finder else {
+                        return Vec::new();
+                    };
+                    let mut indexed = f.search_quick(&raw, show_hidden, QUICK_RESULT_LIMIT, &cancel_bg);
+                    if !cancel_bg.load(Ordering::Relaxed)
+                        && indexed.len() < QUICK_RESULT_LIMIT
+                        && !f.is_scanned(&active_dir)
+                    {
+                        // Index scan is still in progress or not yet ready: fall back to a bounded live walk.
+                        let walked = bounded_quick_walk(
+                            &RealFs,
+                            &active_dir,
+                            &raw,
+                            show_hidden,
+                            QUICK_RESULT_LIMIT,
+                            QUICK_WALK_MAX_DIRS,
+                            &cancel_bg,
+                        );
+                        merge_quick_hits(&mut indexed, walked, QUICK_RESULT_LIMIT);
+                    }
+                    indexed
                 })
                 .await;
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let _ = this.update(cx, |this, cx| {
-                this.state.quick_hits = hits;
-                this.state.quick_cursor = 0;
-                cx.notify();
+                this.finish_quick_search(req_gen, hits, cx);
             });
         })
         .detach();
@@ -1051,6 +1272,7 @@ impl KoshWindow {
             } else if ks.key == "enter" {
                 if let Some(hit) = self.state.quick_hits.get(self.state.quick_cursor).cloned() {
                     let target = hit.path();
+                    self.begin_quick_search();
                     self.state.quick_open = false;
                     self.state.quick_query.clear();
                     if hit.kind == Kind::Folder {
@@ -1061,6 +1283,7 @@ impl KoshWindow {
                     }
                 }
             } else if ks.key == "escape" {
+                self.begin_quick_search();
                 self.state.quick_open = false;
                 self.state.quick_query.clear();
                 cx.notify();
@@ -1433,6 +1656,7 @@ impl KoshWindow {
         if self.state.context_menu.take().is_some() {
             cx.notify();
         } else if self.state.quick_open {
+            self.begin_quick_search();
             self.state.quick_open = false;
             self.state.quick_query.clear();
             cx.notify();
@@ -1449,9 +1673,11 @@ impl KoshWindow {
             self.state.path_editing = false;
             cx.notify();
         } else if self.state.search_open {
+            self.begin_search();
             self.state.search_open = false;
             self.state.search_query.clear();
             self.state.search_hits.clear();
+            self.state.search_running = false;
             cx.notify();
         } else if self.state.preview_open {
             self.state.preview_open = false;
@@ -3939,6 +4165,7 @@ impl KoshWindow {
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .child(div().w(px(200.)).truncate().text_size(px(12.)).text_color(c.muted).child(place))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.begin_quick_search();
                     this.state.quick_open = false;
                     this.state.quick_query.clear();
                     if is_folder {
@@ -4268,6 +4495,78 @@ pub fn event_code_for_skip_reason(reason: &ops::SkipReason) -> Option<ledger::Ev
         SkipReason::Io(std::io::ErrorKind::StorageFull) => Some(EventCode::OpDiskFull),
         SkipReason::Io(std::io::ErrorKind::InvalidInput) => Some(EventCode::OpInvalidName),
         _ => None,
+    }
+}
+
+/// Bounded breadth-first live walk fallback for Quick-Open (`Cmd+P`) when the index is not ready (C1).
+/// Never follows symlinks/junctions (F7) and never opens cloud-only placeholders (F16).
+pub fn bounded_quick_walk(
+    fs: &dyn Fs,
+    root: &Path,
+    raw_query: &str,
+    show_hidden: bool,
+    limit: usize,
+    max_dirs: usize,
+    cancel: &AtomicBool,
+) -> Vec<SearchHit> {
+    if limit == 0 || max_dirs == 0 || cancel.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
+    let trimmed = raw_query.trim();
+    let mut query = SearchQuery::parse(trimmed, SearchScope::ThisFolder);
+    query.show_hidden = show_hidden;
+    let mut out = Vec::new();
+    let mut queue = VecDeque::new();
+    queue.push_back(root.to_path_buf());
+    let mut visited_dirs = 0usize;
+
+    while let Some(dir) = queue.pop_front() {
+        if cancel.load(Ordering::Relaxed) || out.len() >= limit || visited_dirs >= max_dirs {
+            break;
+        }
+        visited_dirs += 1;
+        let Ok(entries) = fs.list(&dir) else { continue };
+        let place_str = dir.to_string_lossy();
+        for entry in entries {
+            if cancel.load(Ordering::Relaxed) || out.len() >= limit {
+                break;
+            }
+            if !show_hidden && entry.hidden {
+                continue;
+            }
+            let name_str = entry.name.to_string_lossy();
+            if trimmed.is_empty() || query.matches(&name_str, &place_str) {
+                out.push(SearchHit {
+                    name: entry.name.clone(),
+                    place: dir.clone(),
+                    kind: entry.kind,
+                    len: entry.len,
+                    modified: entry.modified,
+                    connected: true,
+                    cloud_only: entry.cloud_only,
+                });
+            }
+            // F7: Never follow links/junctions while walking.
+            if entry.kind == Kind::Folder && visited_dirs + queue.len() < max_dirs {
+                queue.push_back(dir.join(&entry.name));
+            }
+        }
+    }
+    out
+}
+
+fn merge_quick_hits(target: &mut Vec<SearchHit>, extra: Vec<SearchHit>, limit: usize) {
+    if target.len() >= limit || extra.is_empty() {
+        return;
+    }
+    let mut seen: HashSet<PathBuf> = target.iter().map(SearchHit::path).collect();
+    for hit in extra {
+        if target.len() >= limit {
+            break;
+        }
+        if seen.insert(hit.path()) {
+            target.push(hit);
+        }
     }
 }
 
