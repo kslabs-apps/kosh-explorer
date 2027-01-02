@@ -77,5 +77,7 @@
   "settings.notePlaceholder": "Short note saved offline on this device…",
   "settings.noteSave": "Save note",
   "settings.noteSaved": "Note saved offline.",
-  "settings.noteError": "Could not save note."
+  "settings.noteError": "Could not save note.",
+  "ops.doneRenamed": "{done} completed ({renamed} saved under a new name).",
+  "ops.skippedRenamed": "{done} completed, {skipped} skipped ({renamed} saved under a new name)."
 }

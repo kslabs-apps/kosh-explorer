@@ -2,7 +2,7 @@
 //!
 //! Delegates manifest checking, retry/backoff, Ed25519 signature verification,
 //! SHA-256 checking, macOS swap/rollback confirmation, and Windows relaunch to
-//! `ks-utility` (pinned at `v0.42.1` in the workspace `Cargo.toml`).
+//! `ks-utility` (pinned at `v0.44.4` in the workspace `Cargo.toml`).
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -226,16 +226,32 @@ pub fn download(
     engine::download(&config(), net, &found.offer(), dir, &keys, progress)
 }
 
-/// Installs a verified update via `ks_utility::app_update::install::install`:
+/// Installs a verified update via `ks_utility::app_update::install::install_retrying`
+/// (which delegates to `install_before_swap(..., retry_failed, &|_| {})`) with
+/// `retry_failed = true` so explicit user retries succeed after a rolled-back Mac update:
 /// replaces the `.app` in place on macOS (without Gatekeeper re-prompting) or launches the
 /// Windows installer visibly after quitting.
 pub fn install(update: &Verified, trust: &Trust) -> Result<Handed, Trouble> {
-    match install::install(
+    install_with_fn(update, trust, |file, app_name, sums, signature, trust, retry_failed| {
+        install::install_retrying(file, app_name, sums, signature, trust, retry_failed)
+    })
+}
+
+pub(crate) type RetryingInstaller =
+    fn(&Path, &str, &[u8], Option<&str>, &Trust, bool) -> Result<install::Installation, InstallError>;
+
+pub(crate) fn install_with_fn(
+    update: &Verified,
+    trust: &Trust,
+    installer: RetryingInstaller,
+) -> Result<Handed, Trouble> {
+    match installer(
         &update.file,
         APP_NAME,
         &update.sums,
         Some(&update.signature),
         trust,
+        true,
     ) {
         Ok(installation) => Ok(engine::handed_from(installation)),
         Err(InstallError::Refused(_)) => Err(Trouble::NotVerified),
@@ -344,5 +360,5 @@ pub fn download_and_install(found: &Found, dir: &Path) -> Result<Handed, Trouble
 }
 
 #[cfg(test)]
-#[path = "updates_tests.rs"]
+#[path = "updates_test.rs"]
 pub(crate) mod tests;

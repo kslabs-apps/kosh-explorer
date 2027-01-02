@@ -1,0 +1,51 @@
+{
+  "app": "kosh-explorer",
+  "repo": "kslabs-apps/kosh-explorer",
+  "cargo": {
+    "lock": "Cargo.lock",
+    "manifest": "Cargo.toml",
+    "config": ".cargo/config.toml"
+  },
+  "target": "target",
+  "files": {
+    "mac": {
+      "prod": "kosh-explorer-v{version}-macos-arm64.dmg",
+      "dev": "kosh-explorer-dev-{version}-macos-arm64.dmg"
+    },
+    "windows": {
+      "prod": "kosh-explorer-v{version}-windows-x64.msi",
+      "dev": "kosh-explorer-dev-{version}-windows-x64.msi"
+    }
+  },
+  "mac": {
+    "bundle": {
+      "prod": "{target}/app/Kosh Explorer.app",
+      "dev": "{target}/app/Kosh Explorer DEV.app"
+    },
+    "installed": "/Applications/Kosh Explorer.app"
+  },
+  "steps": {
+    "prepare": [
+      { "run": ["node", "scripts/set-version.mjs", "v{version}"], "warm": false }
+    ],
+    "compile": [
+      { "run": ["cargo", "build", "--locked", "--release", "-p", "kosh-explorer"], "platform": "mac", "variant": "prod" },
+      { "run": ["cargo", "build", "--locked", "--release", "-p", "kosh-explorer", "--features", "kosh-explorer/dev"], "platform": "mac", "variant": "dev" },
+      { "run": ["cargo", "build", "--locked", "--release", "-p", "kosh-explorer", "-p", "kosh-shell"], "platform": "windows", "variant": "prod" },
+      { "run": ["cargo", "build", "--locked", "--release", "-p", "kosh-explorer", "-p", "kosh-shell", "--features", "kosh-explorer/dev"], "platform": "windows", "variant": "dev" }
+    ],
+    "mac.bundle": [
+      { "run": ["sh", "desktop/mac/make-app.sh", "{variant}", "{target}/app"] }
+    ],
+    "mac.sign": [
+      { "run": ["sh", "scripts/mac/sign-app.sh", "{bundle}", "{identity}"], "rehearse": true },
+      { "run": ["sh", "scripts/mac/verify-signed.sh", "{bundle}", "{identity}"], "rehearse": true }
+    ],
+    "mac.package": [
+      { "run": ["sh", "desktop/mac/make-dmg.sh", "{bundle}", "{file}"] }
+    ],
+    "windows.package": [
+      { "run": ["sh", "desktop/windows/make-msi.sh", "{variant}", "{file}"] }
+    ]
+  }
+}

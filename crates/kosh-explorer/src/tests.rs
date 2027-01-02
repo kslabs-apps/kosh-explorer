@@ -791,3 +791,67 @@ fn ke_008_real_error_paths_write_anonymized_fault_journal(cx: &mut TestAppContex
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+// issue: KE-012
+#[test]
+fn ke_012_s2_finish_job_report_notice_shows_renamed_and_skipped_counts() {
+    use crate::window::format_job_report_notice;
+    use kosh_core::ops::{RenamedItem, Report, SkipReason, SkippedItem};
+
+    let renamed = vec![
+        RenamedItem {
+            source: PathBuf::from("/s1/a.txt"),
+            from: PathBuf::from("/dst/a.txt"),
+            to: PathBuf::from("/dst/a (2).txt"),
+        },
+        RenamedItem {
+            source: PathBuf::from("/s2/a.txt"),
+            from: PathBuf::from("/dst/a.txt"),
+            to: PathBuf::from("/dst/a (3).txt"),
+        },
+    ];
+    let skipped = vec![SkippedItem {
+        path: PathBuf::from("/s3/lock.txt"),
+        reason: SkipReason::InUse,
+    }];
+
+    // Normal done.
+    let done_rep = Report { completed: 3, ..Report::default() };
+    assert_eq!(format_job_report_notice(Language::English, &done_rep), "Done (3 item(s)).");
+    assert_eq!(format_job_report_notice(Language::Hindi, &done_rep), "पूरा हुआ (3 आइटम)।");
+
+    // Completed with renamed files.
+    let ren_rep = Report { completed: 4, renamed: renamed.clone(), ..Report::default() };
+    assert_eq!(
+        format_job_report_notice(Language::English, &ren_rep),
+        "4 completed (2 saved under a new name)."
+    );
+    assert_eq!(
+        format_job_report_notice(Language::Hindi, &ren_rep),
+        "4 पूरा हुआ (2 नए नाम से सेव हुए)।"
+    );
+
+    // Completed with skipped only.
+    let skip_rep = Report { completed: 2, skipped: skipped.clone(), ..Report::default() };
+    assert_eq!(format_job_report_notice(Language::English, &skip_rep), "Done (2 ok, 1 skipped).");
+    assert_eq!(
+        format_job_report_notice(Language::Hindi, &skip_rep),
+        "पूरा हुआ (2 ठीक, 1 छोड़े गए)।"
+    );
+
+    // Completed with both skipped and renamed.
+    let both_rep = Report { completed: 2, skipped, renamed, ..Report::default() };
+    assert_eq!(
+        format_job_report_notice(Language::English, &both_rep),
+        "2 completed, 1 skipped (2 saved under a new name)."
+    );
+    assert_eq!(
+        format_job_report_notice(Language::Hindi, &both_rep),
+        "2 पूरा हुआ, 1 छोड़े गए (2 नए नाम से सेव हुए)।"
+    );
+
+    // Cancelled overrides counts.
+    let cancel_rep = Report { cancelled: true, completed: 1, ..Report::default() };
+    assert_eq!(format_job_report_notice(Language::English, &cancel_rep), "Operation cancelled.");
+    assert_eq!(format_job_report_notice(Language::Hindi, &cancel_rep), "काम रद्द किया गया।");
+}
