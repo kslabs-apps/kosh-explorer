@@ -784,3 +784,60 @@ fn ke_001_windows_extended_path_normalizes_forward_slashes() {
     assert_eq!(names::windows_extended_path(r"\\?\C:\Work/sub"), r"\\?\C:\Work\sub");
     assert_eq!(names::windows_extended_path(r"\\server\share/dir"), r"\\?\UNC\server\share\dir");
 }
+
+// A13: Case-only rename must never overwrite a distinct file on a case-sensitive volume.
+// issue: KE-006
+#[test]
+fn ke_006_case_only_rename_refuses_distinct_target_on_case_sensitive_volume() {
+    let fs = MockFs::default();
+    fs.add_volume(
+        "/cs",
+        Volume {
+            id: 1,
+            free: 100_000,
+            largest_file: None,
+            clones: false,
+            case_insensitive: false,
+            needs_two_step_case_rename: false,
+        },
+        Bin::Yes,
+    );
+    fs.put_file("/cs/readme", b"lowercase", false, false);
+    fs.put_file("/cs/README", b"uppercase", false, false);
+
+    let cancel = AtomicBool::new(false);
+    let rep = ops::run(
+        &fs,
+        Job::Rename {
+            source: PathBuf::from("/cs/readme"),
+            new_name: "README".into(),
+            windows_rules: false,
+        },
+        &cancel,
+        &mut |_| Answer::Cancel,
+        &mut |_| true,
+    );
+    assert_eq!(rep.completed, 0);
+    assert_eq!(rep.skipped.len(), 1);
+    assert_eq!(rep.skipped[0].reason, SkipReason::Io(io::ErrorKind::AlreadyExists));
+    assert_eq!(fs.read("/cs/readme").as_deref(), Some(b"lowercase".as_slice()));
+    assert_eq!(fs.read("/cs/README").as_deref(), Some(b"uppercase".as_slice()));
+
+    // When target does not exist on a case-sensitive volume, rename still succeeds.
+    fs.put_file("/cs/notes", b"body", false, false);
+    let ok_rep = ops::run(
+        &fs,
+        Job::Rename {
+            source: PathBuf::from("/cs/notes"),
+            new_name: "NOTES".into(),
+            windows_rules: false,
+        },
+        &cancel,
+        &mut |_| Answer::Cancel,
+        &mut |_| true,
+    );
+    assert_eq!(ok_rep.completed, 1);
+    assert!(ok_rep.skipped.is_empty());
+    assert!(!fs.exists("/cs/notes"));
+    assert_eq!(fs.read("/cs/NOTES").as_deref(), Some(b"body".as_slice()));
+}

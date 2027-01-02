@@ -146,6 +146,18 @@ unsafe extern "system" {
     fn GetLastError() -> u32;
 }
 
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn ShellExecuteW(
+        hwnd: *mut std::ffi::c_void,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> isize;
+}
+
 struct FindGuard(isize);
 impl Drop for FindGuard {
     fn drop(&mut self) {
@@ -645,6 +657,17 @@ impl Fs for RealFs {
         Ok(())
     }
 
+    fn write_manifest(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let p = ext(path);
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&p)?;
+        if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+            drop(f);
+            let _ = fs::remove_file(&p);
+            return Err(e);
+        }
+        Ok(())
+    }
+
     fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
         let wf = wide_null(from);
         let wt = wide_null(to);
@@ -768,6 +791,49 @@ impl Fs for RealFs {
             ))
         }
     }
+}
+
+fn wide_null_os_checked(s: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
+    let mut w: Vec<u16> = s.encode_wide().collect();
+    if w.contains(&0) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    w.push(0);
+    Ok(w)
+}
+
+/// Opens `path` using Win32 `ShellExecuteW` with zero `cmd.exe` shell parsing (B1).
+pub fn open_with_os(path: &Path) -> io::Result<()> {
+    let spec = crate::windows_shell_open_spec(path);
+    let op = wide_null_str(spec.operation);
+    let file = wide_null_os_checked(spec.file.as_os_str())?;
+    // SAFETY: op and file are valid NUL-terminated UTF-16 buffers; null parameters/directory avoid
+    // shell command-line parsing of `&`, `%`, and `^`.
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            spec.show_cmd,
+        )
+    };
+    if rc <= 32 {
+        return Err(io::Error::other(format!("ShellExecuteW failed with code {rc}")));
+    }
+    Ok(())
+}
+
+/// Spawns `cmd.exe` directly in `dir` with `CREATE_NEW_CONSOLE` (zero `/C start` or `/K cd /D`: B1).
+pub fn open_os_terminal(dir: &Path) -> io::Result<()> {
+    let spec = crate::windows_terminal_spec(dir);
+    Command::new(spec.program)
+        .args(spec.args)
+        .current_dir(&spec.current_dir)
+        .creation_flags(spec.creation_flags)
+        .spawn()
+        .map(|_| ())
 }
 
 pub fn list_drives() -> Vec<crate::DriveInfo> {

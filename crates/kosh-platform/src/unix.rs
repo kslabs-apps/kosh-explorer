@@ -354,17 +354,32 @@ impl Fs for RealFs {
             // atomic failure with EEXIST if `to` exists (no TOCTOU overwrite race).
             let rc = unsafe { renamex_np(c_from.as_ptr(), c_to.as_ptr(), RENAME_EXCL) };
             if rc != 0 {
-                return Err(io::Error::last_os_error());
+                let err = io::Error::last_os_error();
+                if matches!(err.raw_os_error(), Some(ERRNO_ENOTSUP | ERRNO_EINVAL)) {
+                    return rename_new_fallback(from, to);
+                }
+                return Err(err);
             }
             Ok(())
         }
         #[cfg(not(target_os = "macos"))]
         {
-            if fs::symlink_metadata(to).is_ok() {
-                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
-            }
-            fs::rename(from, to)
+            rename_new_fallback(from, to)
         }
+    }
+
+    fn write_manifest(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+            drop(f);
+            let _ = fs::remove_file(path);
+            return Err(e);
+        }
+        Ok(())
     }
 
     fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -432,6 +447,27 @@ impl Fs for RealFs {
             Err(io::Error::from(io::ErrorKind::Unsupported))
         }
     }
+}
+
+fn rename_new_fallback(from: &Path, to: &Path) -> io::Result<()> {
+    let is_dir = fs::symlink_metadata(from)?.is_dir();
+    if is_dir {
+        match fs::symlink_metadata(to) {
+            Ok(_) => return Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        return fs::rename(from, to);
+    }
+    // Atomically reserve `to` for regular files / symlinks (`O_CREAT | O_EXCL`); never use a file
+    // placeholder for directories (`rename(dir, file)` fails with ENOTDIR).
+    let placeholder = OpenOptions::new().write(true).create_new(true).open(to)?;
+    drop(placeholder);
+    if let Err(e) = fs::rename(from, to) {
+        let _ = fs::remove_file(to);
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

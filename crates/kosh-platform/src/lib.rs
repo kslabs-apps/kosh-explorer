@@ -27,7 +27,51 @@ pub use unix::{RealFs, is_clone_fallback_errno, is_macos_nocache_supported, list
 #[cfg(target_os = "macos")]
 pub use unix::trash_item_returning_path;
 #[cfg(windows)]
-pub use windows::{RealFs, list_drives};
+pub use windows::{RealFs, list_drives, open_os_terminal, open_with_os};
+
+/// Win32 `SW_SHOWNORMAL` show command for `ShellExecuteW`.
+pub const SW_SHOWNORMAL: i32 = 1;
+/// Win32 `CREATE_NEW_CONSOLE` creation flag for direct `cmd.exe` spawning.
+pub const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+
+/// Verified shell-free Win32 `ShellExecuteW` launch specification (B1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsShellOpenSpec {
+    pub operation: &'static str,
+    pub file: PathBuf,
+    pub parameters: Option<String>,
+    pub show_cmd: i32,
+}
+
+/// Verified shell-free Win32 terminal launch specification (B1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsTerminalSpec {
+    pub program: &'static str,
+    pub args: Vec<&'static str>,
+    pub current_dir: PathBuf,
+    pub creation_flags: u32,
+}
+
+/// Builds the Win32 `ShellExecuteW` request for opening `path` with zero `cmd.exe` parsing.
+pub fn windows_shell_open_spec(path: &Path) -> WindowsShellOpenSpec {
+    WindowsShellOpenSpec {
+        operation: "open",
+        file: path.to_path_buf(),
+        parameters: None,
+        show_cmd: SW_SHOWNORMAL,
+    }
+}
+
+/// Builds the direct `cmd.exe` launch request using `.current_dir(dir)` and `CREATE_NEW_CONSOLE`
+/// (never `/C start` or `/K cd /D`).
+pub fn windows_terminal_spec(dir: &Path) -> WindowsTerminalSpec {
+    WindowsTerminalSpec {
+        program: "cmd.exe",
+        args: Vec::new(),
+        current_dir: dir.to_path_buf(),
+        creation_flags: CREATE_NEW_CONSOLE,
+    }
+}
 
 /// Pure-Rust media metadata summary extracted via `ks_utility::media::probe` (zero subprocess).
 #[derive(Debug, Clone, PartialEq, Eq)]

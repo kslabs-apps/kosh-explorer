@@ -151,6 +151,34 @@ impl PaneViewData {
         self.recompute_totals();
     }
 
+    /// Sorts rows while keeping `selected` and `cursor` attached to the same `OsString` filenames (A1).
+    pub fn sort_preserving_selection(&mut self, order: SortOrder) {
+        if self.rows.is_empty() {
+            self.sort = order;
+            return;
+        }
+        let selected_names: HashSet<OsString> = self
+            .selected
+            .iter()
+            .filter_map(|&i| self.rows.get(i).map(|r| r.os_name.clone()))
+            .collect();
+        let cursor_name: Option<OsString> =
+            self.rows.get(self.cursor).map(|r| r.os_name.clone());
+
+        sort_row_data(&mut self.rows, order, &self.folder_sizes);
+        self.sort = order;
+
+        self.selected = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| selected_names.contains(&r.os_name).then_some(i))
+            .collect();
+        self.cursor = cursor_name
+            .and_then(|name| self.rows.iter().position(|r| r.os_name == name))
+            .unwrap_or(0);
+    }
+
     /// Applies O(1) recursive folder sizes from `ks-file-index` `Dir.sums` immediately (WizTree mode).
     pub fn apply_indexed_folder_sizes(&mut self, sums: Vec<(OsString, u64)>) {
         self.folder_sizes.clear();
@@ -160,7 +188,7 @@ impl PaneViewData {
         self.indexed_sizes = true;
         self.sizing_complete = true;
         if self.sort.by == SortBy::Size && !self.rows.is_empty() {
-            sort_row_data(&mut self.rows, self.sort, &self.folder_sizes);
+            self.sort_preserving_selection(self.sort);
         }
         self.recompute_totals();
     }
@@ -188,7 +216,7 @@ impl PaneViewData {
         }
         self.sizing_complete = true;
         if self.sort.by == SortBy::Size && !self.rows.is_empty() {
-            sort_row_data(&mut self.rows, self.sort, &self.folder_sizes);
+            self.sort_preserving_selection(self.sort);
         }
         self.recompute_totals();
     }
@@ -681,12 +709,7 @@ impl ExplorerState {
         }
         self.settings.sort = order;
         for data in [&mut self.left_data, &mut self.right_data] {
-            if !data.rows.is_empty() {
-                sort_row_data(&mut data.rows, order, &data.folder_sizes);
-                data.sort = order;
-                data.selected.clear();
-                data.cursor = 0;
-            }
+            data.sort_preserving_selection(order);
         }
     }
 
