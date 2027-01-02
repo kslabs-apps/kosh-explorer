@@ -20,6 +20,7 @@ pub mod kagaz;
 pub mod tailscale;
 
 pub use finder::FileIndexFinder;
+pub use ks_file_index::Pace;
 pub use kagaz::{MockOcr, PlatformOcr, extract_pdf_literal_text, search_with_kagaz};
 pub use tailscale::list_tailscale_peers;
 #[cfg(unix)]
@@ -139,13 +140,15 @@ pub(crate) fn stream_hash_reader(
 ) -> io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
+    let mut done = 0u64;
     loop {
         let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
-        if !tick(n as u64) {
+        done = done.saturating_add(n as u64);
+        if !tick(done) {
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }
     }

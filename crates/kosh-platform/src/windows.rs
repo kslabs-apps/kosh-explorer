@@ -539,6 +539,7 @@ impl Fs for RealFs {
         let mut dst = OpenOptions::new().write(true).create_new(true).open(ext(to))?;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; 256 * 1024];
+        let mut done = 0u64;
         loop {
             let n = src.read(&mut buf)?;
             if n == 0 {
@@ -546,7 +547,8 @@ impl Fs for RealFs {
             }
             hasher.update(&buf[..n]);
             dst.write_all(&buf[..n])?;
-            if !tick(n as u64) {
+            done = done.saturating_add(n as u64);
+            if !tick(done) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted));
             }
         }
@@ -600,13 +602,15 @@ impl Fs for RealFs {
             .open(ext(path))?;
 
         let mut hasher = Sha256::new();
+        let mut done = 0u64;
         loop {
             let n = f.read(buf)?;
             if n == 0 {
                 break;
             }
             hasher.update(&buf[..n]);
-            if !tick(n as u64) {
+            done = done.saturating_add(n as u64);
+            if !tick(done) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted));
             }
             // On FILE_FLAG_NO_BUFFERING reads, a short non-aligned read marks EOF.

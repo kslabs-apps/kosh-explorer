@@ -71,6 +71,30 @@ impl FileIndexFinder {
         self.index.scan(drive, pace)?.wait()
     }
 
+    /// Registers `root` if not already covered and starts (or joins) a background scan at `pace`
+    /// unless its drive has already finished scanning. Returns `Ok(true)` if a scan was started
+    /// or joined, `Ok(false)` when already scanned.
+    pub fn ensure_root_scanned(&self, root: &Path, pace: Pace) -> Result<bool, IndexError> {
+        let drive = self.ensure_root(root)?;
+        if self.index.drives().into_iter().any(|d| d.id == drive && d.scanned > 0) {
+            return Ok(false);
+        }
+        let _handle = self.index.scan(drive, pace)?;
+        Ok(true)
+    }
+
+    /// Returns `true` when `folder` belongs to an indexed root whose initial scan has finished.
+    pub fn is_scanned(&self, folder: &Path) -> bool {
+        let canon = canonical_for_index(folder);
+        let Ok(fid) = self.index.folder(&canon) else {
+            return false;
+        };
+        self.index
+            .drives()
+            .into_iter()
+            .any(|d| d.id == fid.drive && d.scanned > 0)
+    }
+
     /// Refreshes a single indexed folder directly from disk (picking up adds/updates/deletes).
     pub fn refresh_folder(&self, folder: &Path) -> Result<(), IndexError> {
         let canon = canonical_for_index(folder);
