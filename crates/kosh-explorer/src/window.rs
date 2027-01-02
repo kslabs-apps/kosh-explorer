@@ -329,15 +329,7 @@ impl KoshWindow {
         self.state.active_op = None;
         self.record_report_faults(&report);
         let lang = self.state.settings.language;
-        self.state.status_notice = Some(if report.cancelled {
-            t(lang, UiKey::OperationCancelled).into()
-        } else if !report.skipped.is_empty() {
-            t(lang, UiKey::OperationSkipped)
-                .replace("{done}", &report.completed.to_string())
-                .replace("{skipped}", &report.skipped.len().to_string())
-        } else {
-            t(lang, UiKey::OperationDone).replace("{count}", &report.completed.to_string())
-        });
+        self.state.status_notice = Some(format_job_report_notice(lang, &report));
         self.reload_active(cx);
         if self.state.tabs.right.is_some() {
             let lp = self.state.tabs.left.current().path.clone();
@@ -4646,5 +4638,27 @@ fn open_os_terminal(dir: &Path) {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = dir;
+    }
+}
+
+pub(crate) fn format_job_report_notice(lang: Language, report: &ops::Report) -> String {
+    if report.cancelled {
+        return t(lang, UiKey::OperationCancelled).into();
+    }
+    let done = report.completed.to_string();
+    let skipped = report.skipped.len().to_string();
+    let renamed = report.renamed.len().to_string();
+    match (report.skipped.is_empty(), report.renamed.is_empty()) {
+        (true, true) => t(lang, UiKey::OperationDone).replace("{count}", &done),
+        (true, false) => t(lang, UiKey::OperationDoneRenamed)
+            .replace("{done}", &done)
+            .replace("{renamed}", &renamed),
+        (false, true) => t(lang, UiKey::OperationSkipped)
+            .replace("{done}", &done)
+            .replace("{skipped}", &skipped),
+        (false, false) => t(lang, UiKey::OperationSkippedRenamed)
+            .replace("{done}", &done)
+            .replace("{skipped}", &skipped)
+            .replace("{renamed}", &renamed),
     }
 }

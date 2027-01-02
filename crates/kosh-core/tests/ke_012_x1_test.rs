@@ -599,3 +599,264 @@ fn ke_012_x1_no_file_id_fallback_preserves_both_files() {
     assert_eq!(rep.renamed.len(), 1);
     assert_eq!(rep.renamed[0].to, Path::new("/c/dst").join("report (2).pdf"));
 }
+
+// issue: KE-012
+#[test]
+fn proof_move_same_volume_two_folders_same_name() {
+    for all in [true, false] {
+        let fs = MockFs::default();
+        fs.add_volume("/c", vol(1, 100_000, true), Bin::Yes);
+        for d in ["/c/s1", "/c/s2", "/c/dst", "/c/s1/dir", "/c/s2/dir"] {
+            fs.mkdir(d);
+        }
+        fs.put_file("/c/s1/dir/dup.txt", b"dup-1", false, false);
+        fs.put_file("/c/s2/dir/dup.txt", b"dup-2", false, false);
+        let cancel = AtomicBool::new(false);
+        let rep = ops::run(
+            &fs,
+            Job::Move {
+                sources: vec![PathBuf::from("/c/s1/dir"), PathBuf::from("/c/s2/dir")],
+                dest_dir: PathBuf::from("/c/dst"),
+                windows_rules: true,
+            },
+            &cancel,
+            &mut |q| match q {
+                Question::Conflict { .. } => Answer::Replace { apply_all: all },
+                _ => Answer::Cancel,
+            },
+            &mut |_| true,
+        );
+        assert_eq!(
+            file_payloads(&fs, "/c/dst/dir"),
+            vec![("dup (2).txt".into(), b"dup-2".to_vec()), ("dup.txt".into(), b"dup-1".to_vec())],
+            "apply_all={all}: one file was lost"
+        );
+        assert!(rep.skipped.is_empty(), "apply_all={all}");
+        assert_eq!(rep.renamed.len(), 1, "apply_all={all}");
+        assert_eq!(rep.renamed[0].to, Path::new("/c/dst/dir").join("dup (2).txt"));
+    }
+}
+
+// issue: KE-012
+#[test]
+fn ke_012_s1_move_same_volume_nested_two_levels_deep() {
+    let fs = MockFs::default();
+    fs.add_volume("/c", vol(1, 100_000, true), Bin::Yes);
+    for d in [
+        "/c/s1",
+        "/c/s2",
+        "/c/dst",
+        "/c/s1/dir",
+        "/c/s1/dir/a",
+        "/c/s1/dir/a/b",
+        "/c/s2/dir",
+        "/c/s2/dir/a",
+        "/c/s2/dir/a/b",
+    ] {
+        fs.mkdir(d);
+    }
+    fs.put_file("/c/s1/dir/a/b/dup.txt", b"nested-1", false, false);
+    fs.put_file("/c/s2/dir/a/b/dup.txt", b"nested-2", false, false);
+
+    let cancel = AtomicBool::new(false);
+    let rep = ops::run(
+        &fs,
+        Job::Move {
+            sources: vec![PathBuf::from("/c/s1/dir"), PathBuf::from("/c/s2/dir")],
+            dest_dir: PathBuf::from("/c/dst"),
+            windows_rules: true,
+        },
+        &cancel,
+        &mut |q| match q {
+            Question::Conflict { .. } => Answer::Replace { apply_all: true },
+            _ => Answer::Cancel,
+        },
+        &mut |_| true,
+    );
+    assert!(rep.skipped.is_empty());
+    assert_eq!(
+        file_payloads(&fs, "/c/dst/dir/a/b"),
+        vec![("dup (2).txt".into(), b"nested-2".to_vec()), ("dup.txt".into(), b"nested-1".to_vec())]
+    );
+    assert_eq!(rep.renamed.len(), 1);
+    assert_eq!(rep.renamed[0].to, Path::new("/c/dst/dir/a/b").join("dup (2).txt"));
+}
+
+// issue: KE-012
+#[test]
+fn ke_012_s1_move_same_volume_colliding_symlink_inside_folders() {
+    let fs = MockFs::default();
+    fs.add_volume("/c", vol(1, 100_000, true), Bin::Yes);
+    for d in ["/c/s1", "/c/s2", "/c/dst", "/c/s1/dir", "/c/s2/dir"] {
+        fs.mkdir(d);
+    }
+    fs.put_link("/c/s1/dir/lnk", "/target-one", ReparseKind::Symlink);
+    fs.put_link("/c/s2/dir/lnk", "/target-two", ReparseKind::Symlink);
+
+    let cancel = AtomicBool::new(false);
+    let rep = ops::run(
+        &fs,
+        Job::Move {
+            sources: vec![PathBuf::from("/c/s1/dir"), PathBuf::from("/c/s2/dir")],
+            dest_dir: PathBuf::from("/c/dst"),
+            windows_rules: true,
+        },
+        &cancel,
+        &mut |q| match q {
+            Question::Conflict { .. } => Answer::Replace { apply_all: true },
+            _ => Answer::Cancel,
+        },
+        &mut |_| true,
+    );
+    assert!(rep.skipped.is_empty());
+    let s = fs.state.lock().unwrap();
+    assert_eq!(
+        s.nodes.get(Path::new("/c/dst/dir/lnk")).and_then(|n| n.target.clone()),
+        Some(PathBuf::from("/target-one"))
+    );
+    assert_eq!(
+        s.nodes.get(Path::new("/c/dst/dir/lnk (2)")).and_then(|n| n.target.clone()),
+        Some(PathBuf::from("/target-two"))
+    );
+    assert_eq!(rep.renamed.len(), 1);
+    assert_eq!(rep.renamed[0].to, Path::new("/c/dst/dir").join("lnk (2)"));
+}
+
+// issue: KE-012
+#[test]
+fn ke_012_s1_move_same_volume_two_folders_without_file_ids() {
+    let inner = MockFs::default();
+    inner.add_volume("/c", vol(1, 100_000, true), Bin::Yes);
+    for d in ["/c/s1", "/c/s2", "/c/dst", "/c/s1/dir", "/c/s2/dir"] {
+        inner.mkdir(d);
+    }
+    inner.put_file("/c/s1/dir/dup.txt", b"no-id-1", false, false);
+    inner.put_file("/c/s2/dir/dup.txt", b"no-id-2", false, false);
+    let mut fs = WrappedFs::new(inner);
+    fs.strip_file_ids = true;
+
+    let cancel = AtomicBool::new(false);
+    let rep = ops::run(
+        &fs,
+        Job::Move {
+            sources: vec![PathBuf::from("/c/s1/dir"), PathBuf::from("/c/s2/dir")],
+            dest_dir: PathBuf::from("/c/dst"),
+            windows_rules: true,
+        },
+        &cancel,
+        &mut |q| match q {
+            Question::Conflict { .. } => Answer::Replace { apply_all: true },
+            _ => Answer::Cancel,
+        },
+        &mut |_| true,
+    );
+    assert!(rep.skipped.is_empty());
+    assert_eq!(
+        file_payloads(&fs.inner, "/c/dst/dir"),
+        vec![("dup (2).txt".into(), b"no-id-2".to_vec()), ("dup.txt".into(), b"no-id-1".to_vec())]
+    );
+    assert_eq!(rep.renamed.len(), 1);
+    assert_eq!(rep.renamed[0].to, Path::new("/c/dst/dir").join("dup (2).txt"));
+}
+
+// issue: KE-012
+#[test]
+fn ke_012_s1_move_same_volume_three_colliding_folders() {
+    let fs = MockFs::default();
+    fs.add_volume("/c", vol(1, 100_000, true), Bin::Yes);
+    for d in ["/c/s1", "/c/s2", "/c/s3", "/c/dst", "/c/s1/dir", "/c/s2/dir", "/c/s3/dir"] {
+        fs.mkdir(d);
+    }
+    fs.put_file("/c/s1/dir/dup.txt", b"one", false, false);
+    fs.put_file("/c/s2/dir/dup.txt", b"two", false, false);
+    fs.put_file("/c/s3/dir/dup.txt", b"three", false, false);
+
+    let cancel = AtomicBool::new(false);
+    let rep = ops::run(
+        &fs,
+        Job::Move {
+            sources: vec![
+                PathBuf::from("/c/s1/dir"),
+                PathBuf::from("/c/s2/dir"),
+                PathBuf::from("/c/s3/dir"),
+            ],
+            dest_dir: PathBuf::from("/c/dst"),
+            windows_rules: true,
+        },
+        &cancel,
+        &mut |q| match q {
+            Question::Conflict { .. } => Answer::Replace { apply_all: true },
+            _ => Answer::Cancel,
+        },
+        &mut |_| true,
+    );
+    assert!(rep.skipped.is_empty());
+    assert_eq!(
+        file_payloads(&fs, "/c/dst/dir"),
+        vec![
+            ("dup (2).txt".into(), b"two".to_vec()),
+            ("dup (3).txt".into(), b"three".to_vec()),
+            ("dup.txt".into(), b"one".to_vec()),
+        ]
+    );
+    assert_eq!(rep.renamed.len(), 2);
+}
+
+// issue: KE-012
+#[test]
+fn ke_012_s1_control_preexisting_destination_file_still_prompts_and_replaces() {
+    let fs = MockFs::default();
+    fs.add_volume("/c", vol(1, 100_000, true), Bin::Yes);
+    for d in [
+        "/c/s1",
+        "/c/dst",
+        "/c/dst/dir",
+        "/c/s1/dir",
+        "/c/s1/whole",
+        "/c/s2",
+        "/c/s2/whole",
+    ] {
+        fs.mkdir(d);
+    }
+    // Pre-existing destination file under /c/dst/dir.
+    fs.put_file("/c/dst/dir/pre.txt", b"before-job", false, false);
+    fs.put_file("/c/s1/dir/pre.txt", b"replacement", false, false);
+    // Whole-moved colliding folder in the same job must NOT suppress prompt for /c/dst/dir/pre.txt.
+    fs.put_file("/c/s1/whole/dup.txt", b"w1", false, false);
+    fs.put_file("/c/s2/whole/dup.txt", b"w2", false, false);
+
+    let cancel = AtomicBool::new(false);
+    let mut prompted_pre = 0usize;
+    let rep = ops::run(
+        &fs,
+        Job::Move {
+            sources: vec![
+                PathBuf::from("/c/s1/whole"),
+                PathBuf::from("/c/s2/whole"),
+                PathBuf::from("/c/s1/dir"),
+            ],
+            dest_dir: PathBuf::from("/c/dst"),
+            windows_rules: true,
+        },
+        &cancel,
+        &mut |q| match q {
+            Question::Conflict { target_name, .. } => {
+                if target_name == "pre.txt" {
+                    prompted_pre += 1;
+                }
+                Answer::Replace { apply_all: false }
+            }
+            _ => Answer::Cancel,
+        },
+        &mut |_| true,
+    );
+    assert!(rep.skipped.is_empty());
+    assert_eq!(prompted_pre, 1, "pre-existing destination file must still prompt");
+    assert_eq!(fs.read("/c/dst/dir/pre.txt").as_deref(), Some(&b"replacement"[..]));
+    assert_eq!(
+        file_payloads(&fs, "/c/dst/whole"),
+        vec![("dup (2).txt".into(), b"w2".to_vec()), ("dup.txt".into(), b"w1".to_vec())]
+    );
+    assert_eq!(rep.renamed.len(), 1);
+    assert_eq!(rep.renamed[0].to, Path::new("/c/dst/whole").join("dup (2).txt"));
+}

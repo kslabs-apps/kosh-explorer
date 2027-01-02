@@ -180,6 +180,12 @@ struct Ctx<'a> {
     written_ids: HashSet<FileId>,
     /// Fallback canonical `(parent, name)` keys for filesystems that do not report `Meta.id` (KE-012).
     written_keys: HashSet<(PathBuf, String)>,
+    /// Destination root of the current copy/move job, bounding ancestor walks (KE-012 S1).
+    job_dest_dir: Option<PathBuf>,
+    /// Post-move OS file IDs of folders renamed whole onto the destination volume (KE-012 S1).
+    moved_whole_dir_ids: HashSet<FileId>,
+    /// Fallback canonical `(parent, name)` keys for whole-moved folders without `Meta.id` (KE-012 S1).
+    moved_whole_dir_keys: HashSet<(PathBuf, String)>,
 }
 
 enum WrittenCollision {
@@ -219,11 +225,49 @@ impl<'a> Ctx<'a> {
     }
 
     fn is_written_by_job(&self, target: &Path, dst_meta: &Meta, case_insensitive: bool) -> bool {
-        if let Some(id) = dst_meta.id {
-            return self.written_ids.contains(&id);
+        let direct_hit = if let Some(id) = dst_meta.id {
+            self.written_ids.contains(&id)
+        } else {
+            canonical_entry_key(self.fs, target, case_insensitive)
+                .is_some_and(|k| self.written_keys.contains(&k))
+        };
+        if direct_hit {
+            return true;
         }
-        canonical_entry_key(self.fs, target, case_insensitive)
-            .is_some_and(|k| self.written_keys.contains(&k))
+        if self.moved_whole_dir_ids.is_empty() && self.moved_whole_dir_keys.is_empty() {
+            return false;
+        }
+        let mut anc = target.parent();
+        while let Some(dir) = anc {
+            if self.job_dest_dir.as_deref().is_some_and(|root| dir == root) {
+                break;
+            }
+            if let Ok(m) = self.fs.meta(dir) {
+                let hit = if let Some(id) = m.id {
+                    self.moved_whole_dir_ids.contains(&id)
+                } else {
+                    canonical_entry_key(self.fs, dir, case_insensitive)
+                        .is_some_and(|k| self.moved_whole_dir_keys.contains(&k))
+                };
+                if hit {
+                    return true;
+                }
+            }
+            anc = dir.parent();
+        }
+        false
+    }
+
+    fn record_moved_whole_dir(&mut self, dir_path: &Path, case_insensitive: bool) {
+        if let Ok(meta) = self.fs.meta(dir_path)
+            && let Some(id) = meta.id
+        {
+            self.moved_whole_dir_ids.insert(id);
+            return;
+        }
+        if let Some(key) = canonical_entry_key(self.fs, dir_path, case_insensitive) {
+            self.moved_whole_dir_keys.insert(key);
+        }
     }
 
     fn record_written(&mut self, dest_path: &Path, case_insensitive: bool) {
@@ -299,6 +343,9 @@ pub fn run(
         windows_rules,
         written_ids: HashSet::new(),
         written_keys: HashSet::new(),
+        job_dest_dir: None,
+        moved_whole_dir_ids: HashSet::new(),
+        moved_whole_dir_keys: HashSet::new(),
     };
 
     match job {
@@ -557,6 +604,7 @@ fn run_rename(ctx: &mut Ctx<'_>, source: &Path, new_name: &str, windows_rules: b
 }
 
 fn run_copy_or_move(ctx: &mut Ctx<'_>, sources: &[PathBuf], dest_dir: &Path, is_move: bool) {
+    ctx.job_dest_dir = Some(dest_dir.to_path_buf());
     let dst_vol = match ctx.fs.volume(dest_dir) {
         Ok(v) => v,
         Err(e) => {
@@ -704,7 +752,11 @@ fn move_same_volume(
             WrittenCollision::KeepBoth(alt) => {
                 match ctx.fs.rename_new(src, &alt) {
                     Ok(()) => {
-                        ctx.record_written(&alt, case_insensitive);
+                        if src_meta.kind == Kind::Folder {
+                            ctx.record_moved_whole_dir(&alt, case_insensitive);
+                        } else {
+                            ctx.record_written(&alt, case_insensitive);
+                        }
                         ctx.record_renamed(src, target, &alt);
                         ctx.report.completed += 1;
                     }
@@ -727,7 +779,11 @@ fn move_same_volume(
                 let alt = find_free_name(ctx.fs, dest_dir, target.file_name().unwrap_or_default(), src_meta.kind == Kind::Folder, ctx.windows_rules);
                 match ctx.fs.rename_new(src, &alt) {
                     Ok(()) => {
-                        ctx.record_written(&alt, case_insensitive);
+                        if src_meta.kind == Kind::Folder {
+                            ctx.record_moved_whole_dir(&alt, case_insensitive);
+                        } else {
+                            ctx.record_written(&alt, case_insensitive);
+                        }
                         ctx.record_renamed(src, target, &alt);
                         ctx.report.completed += 1;
                     }
@@ -763,7 +819,11 @@ fn move_same_volume(
 
     match ctx.fs.rename_new(src, target) {
         Ok(()) => {
-            ctx.record_written(target, case_insensitive);
+            if src_meta.kind == Kind::Folder {
+                ctx.record_moved_whole_dir(target, case_insensitive);
+            } else {
+                ctx.record_written(target, case_insensitive);
+            }
             ctx.report.completed += 1;
         }
         Err(e) => ctx.skip(src, map_io_reason(&e)),

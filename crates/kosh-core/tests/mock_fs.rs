@@ -411,7 +411,21 @@ impl Fs for MockFs {
         }
         s.rename_log.push((from_key.clone(), to.to_path_buf()));
         let node = s.nodes.remove(&from_key).unwrap();
+        let is_folder = node.kind == Kind::Folder;
         s.nodes.insert(to.to_path_buf(), node);
+        if is_folder {
+            let children: Vec<(PathBuf, Node)> = s
+                .nodes
+                .keys()
+                .filter_map(|k| k.strip_prefix(&from_key).ok().filter(|rel| !rel.as_os_str().is_empty()).map(|rel| (k.clone(), rel.to_path_buf())))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|(old_k, rel)| (to.join(rel), s.nodes.remove(&old_k).unwrap()))
+                .collect();
+            for (new_k, child) in children {
+                s.nodes.insert(new_k, child);
+            }
+        }
         Ok(())
     }
 
