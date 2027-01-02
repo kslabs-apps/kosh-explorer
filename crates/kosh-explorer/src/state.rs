@@ -20,6 +20,7 @@ use kosh_core::tabs::{ViewMode, WorkspaceTabs};
 
 use crate::preview::PreviewContent;
 use crate::strings::{UiKey, t};
+use ks_utility::journal::NoteKind;
 
 /// Precomputed row ready for zero-allocation virtualized rendering.
 #[derive(Debug, Clone)]
@@ -547,6 +548,10 @@ pub struct ExplorerState {
     pub path_editing: bool,
     pub path_input: String,
     pub settings_open: bool,
+    pub note_kind: NoteKind,
+    pub note_text: String,
+    pub note_input_focused: bool,
+    pub note_status: Option<(UiKey, bool)>,
     pub context_menu: Option<ContextMenuState>,
     pub modal: Option<ModalState>,
     pub active_op: Option<ActiveOp>,
@@ -608,6 +613,10 @@ impl ExplorerState {
             path_editing: false,
             path_input: initial_dir.to_string_lossy().into_owned(),
             settings_open: false,
+            note_kind: NoteKind::Bug,
+            note_text: String::new(),
+            note_input_focused: false,
+            note_status: None,
             context_menu: None,
             modal: None,
             active_op: None,

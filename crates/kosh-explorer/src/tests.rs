@@ -432,3 +432,73 @@ fn settings_check_for_updates_shows_inline_status(cx: &mut TestAppContext) {
         assert!(en.contains(key) && hi.contains(key), "{key} missing from lang/*.json");
     }
 }
+
+// Offline Spec 96 "Note an issue or idea" form in Settings + EN/HI strings.
+// issue: S96-KE
+#[gpui::test]
+fn settings_note_form_saves_offline_user_note(cx: &mut TestAppContext) {
+    use crate::ledger::{self, NoteKind, NoteStatus, UserNotesJournal};
+
+    let tmp = std::env::temp_dir().join(format!("kosh-ui-note-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let cfg = tmp.join("settings.cfg");
+
+    cx.update(bind_keys);
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut w = KoshWindow::new_synthetic(
+            PathBuf::from("/aiDevTest/ledger"),
+            Vec::new(),
+            Settings::default(),
+            cx,
+        );
+        w.settings_file = Some(cfg.clone());
+        w.state.settings_open = true;
+        w
+    });
+
+    cx.update(|window, cx| {
+        window.resize(Size::new(px(1280.), px(800.)));
+        window.draw(cx).clear(cx);
+    });
+
+    view.update(cx, |v, cx| {
+        v.state.note_kind = NoteKind::Idea;
+        v.state.note_text = "Keyboard shortcut for split view".into();
+        v.submit_user_note(cx);
+    });
+
+    assert_eq!(
+        view.read_with(cx, |v, _| v.state.note_status),
+        Some((UiKey::SettingsNoteSaved, false))
+    );
+    assert!(view.read_with(cx, |v, _| v.state.note_text.is_empty()));
+
+    let reloaded = UserNotesJournal::load(&ledger::ledger_dir(&tmp)).unwrap();
+    assert_eq!(reloaded.entries.len(), 1);
+    assert_eq!(reloaded.entries[0].kind, NoteKind::Idea);
+    assert_eq!(reloaded.entries[0].status, NoteStatus::Open);
+    assert_eq!(reloaded.entries[0].app, "kosh-explorer");
+    assert_eq!(reloaded.entries[0].screen_id, "settings");
+    assert_eq!(reloaded.entries[0].text, "Keyboard shortcut for split view");
+
+    // Verify EN/HI parity for note UI keys.
+    assert_eq!(t(Language::English, UiKey::SettingsNoteTitle), "Note an issue or idea");
+    assert_eq!(t(Language::Hindi, UiKey::SettingsNoteTitle), "दिक्कत या सुझाव लिखें");
+    let en = include_str!("../../../lang/en.json");
+    let hi = include_str!("../../../lang/hi.json");
+    for key in [
+        "settings.noteTitle",
+        "settings.noteBug",
+        "settings.noteUxPolish",
+        "settings.noteIdea",
+        "settings.notePlaceholder",
+        "settings.noteSave",
+        "settings.noteSaved",
+        "settings.noteError",
+    ] {
+        assert!(en.contains(key) && hi.contains(key), "{key} missing from lang/*.json");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

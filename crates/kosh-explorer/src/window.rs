@@ -34,6 +34,7 @@ use kosh_core::text::Key as CoreKey;
 use kosh_platform::{FileIndexFinder, RealFs};
 
 use crate::icons::{self, Icon, kind_icon_for};
+use crate::ledger::{self, NoteKind};
 use crate::preview::{self, PreviewContent};
 use crate::state::{
     ActiveOp, BatchField, ClipboardOp, ContextMenuState, ExplorerState, ModalAction, ModalState,
@@ -258,6 +259,53 @@ impl KoshWindow {
             let _ = std::fs::create_dir_all(parent);
         }
         let _ = std::fs::write(path, self.state.settings.encode());
+    }
+
+    fn sync_fault_journal_toggle(&self) {
+        if self.skip_disk_io {
+            return;
+        }
+        let Some(app_data_dir) =
+            ledger::app_data_dir_from_settings_file(self.settings_file.as_deref())
+        else {
+            return;
+        };
+        let _ = ledger::sync_fault_journal_toggle(
+            &app_data_dir,
+            self.state.settings.journal_enabled,
+            ledger::now_unix_secs(),
+        );
+    }
+
+    pub(crate) fn submit_user_note(&mut self, cx: &mut Context<Self>) {
+        if self.state.note_text.trim().is_empty() {
+            return;
+        }
+        let Some(app_data_dir) =
+            ledger::app_data_dir_from_settings_file(self.settings_file.as_deref())
+        else {
+            self.state.note_status = Some((UiKey::SettingsNoteError, true));
+            cx.notify();
+            return;
+        };
+        match ledger::save_user_note(
+            &app_data_dir,
+            self.state.note_kind,
+            crate::updates::VERSION,
+            ledger::SETTINGS_SCREEN_ID,
+            &self.state.note_text,
+            ledger::now_unix_secs(),
+        ) {
+            Ok(_) => {
+                self.state.note_text.clear();
+                self.state.note_input_focused = false;
+                self.state.note_status = Some((UiKey::SettingsNoteSaved, false));
+            }
+            Err(_) => {
+                self.state.note_status = Some((UiKey::SettingsNoteError, true));
+            }
+        }
+        cx.notify();
     }
 
     /// Settings > "Check for updates": asks `updates.json` and GitHub releases in the background
@@ -900,6 +948,29 @@ impl KoshWindow {
             }
             return;
         }
+        if self.state.settings_open && self.state.note_input_focused {
+            let ks = &ev.keystroke;
+            if ks.key == "backspace" {
+                self.state.note_text.pop();
+                self.state.note_status = None;
+                cx.notify();
+            } else if ks.key == "enter" {
+                self.submit_user_note(cx);
+            } else if ks.key == "escape" {
+                self.state.note_input_focused = false;
+                cx.notify();
+            } else if let Some(s) = &ks.key_char
+                && !ks.modifiers.control
+                && !ks.modifiers.platform
+                && s != "\n"
+                && s != "\r"
+            {
+                self.state.note_text.push_str(s);
+                self.state.note_status = None;
+                cx.notify();
+            }
+            return;
+        }
         if self.state.quick_open {
             let ks = &ev.keystroke;
             if ks.key == "backspace" {
@@ -1272,6 +1343,9 @@ impl KoshWindow {
 
     fn on_toggle_settings(&mut self, _: &ToggleSettings, _: &mut Window, cx: &mut Context<Self>) {
         self.state.settings_open = !self.state.settings_open;
+        if !self.state.settings_open {
+            self.state.note_input_focused = false;
+        }
         cx.notify();
     }
 
@@ -1285,7 +1359,11 @@ impl KoshWindow {
         } else if self.state.modal.is_some() {
             self.answer_modal(ModalAction::Cancel, cx);
         } else if self.state.settings_open {
-            self.state.settings_open = false;
+            if self.state.note_input_focused {
+                self.state.note_input_focused = false;
+            } else {
+                self.state.settings_open = false;
+            }
             cx.notify();
         } else if self.state.path_editing {
             self.state.path_editing = false;
@@ -3114,6 +3192,7 @@ impl KoshWindow {
                 .border_l_1()
                 .border_color(c.border)
                 .bg(c.surface)
+                .overflow_y_scroll()
                 .p_5()
                 .flex()
                 .flex_col()
@@ -3133,6 +3212,7 @@ impl KoshWindow {
                             icon_btn("settings-close", Icon::X, t(l, UiKey::SettingsClose), false, c)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.state.settings_open = false;
+                                    this.state.note_input_focused = false;
                                     cx.notify();
                                 })),
                         ),
@@ -3220,6 +3300,7 @@ impl KoshWindow {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state.settings.journal_enabled = !this.state.settings.journal_enabled;
                         this.save_settings();
+                        this.sync_fault_journal_toggle();
                         cx.notify();
                     })),
                 )
@@ -3249,6 +3330,7 @@ impl KoshWindow {
                         cx.notify();
                     })),
                 )
+                .child(self.render_note_section(l, c, cx))
                 .child(self.render_update_row(l, c, cx))
                 .child(
                     div()
@@ -3262,6 +3344,123 @@ impl KoshWindow {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Offline Spec 96 "Note an issue or idea" form saved to `<app_data_dir>/ledger/user-notes.jsonl`.
+    fn render_note_section(&self, l: Language, c: Colors, cx: &mut Context<Self>) -> AnyElement {
+        let selected_kind = self.state.note_kind;
+        let can_save = !self.state.note_text.trim().is_empty();
+        let focused = self.state.note_input_focused;
+        let display_text = if self.state.note_text.is_empty() {
+            t(l, UiKey::SettingsNotePlaceholder).to_owned()
+        } else {
+            self.state.note_text.clone()
+        };
+        let is_placeholder = self.state.note_text.is_empty();
+
+        let kind_chip = |id: &'static str, kind: NoteKind, label_key: UiKey, cx: &mut Context<Self>| {
+            let active = selected_kind == kind;
+            div()
+                .id(id)
+                .role(Role::RadioButton)
+                .aria_label(t(l, label_key))
+                .px_2()
+                .py_1()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if active { c.accent } else { c.border })
+                .when(active, |d| d.bg(c.sel).text_color(c.accent))
+                .when(!active, |d| d.text_color(c.subtle))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .child(t(l, label_key))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.note_kind = kind;
+                    this.state.note_status = None;
+                    cx.notify();
+                }))
+        };
+
+        let mut section = div()
+            .id("setting-note-section")
+            .py_2()
+            .border_b_1()
+            .border_color(c.hairline)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(t(l, UiKey::SettingsNoteTitle)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(kind_chip("setting-note-kind-bug", NoteKind::Bug, UiKey::SettingsNoteBug, cx))
+                    .child(kind_chip("setting-note-kind-ux", NoteKind::UxPolish, UiKey::SettingsNoteUxPolish, cx))
+                    .child(kind_chip("setting-note-kind-idea", NoteKind::Idea, UiKey::SettingsNoteIdea, cx)),
+            )
+            .child(
+                div()
+                    .id("setting-note-input")
+                    .role(Role::TextInput)
+                    .aria_label(t(l, UiKey::SettingsNoteTitle))
+                    .min_h(px(34.))
+                    .px_2()
+                    .py_1()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if focused { c.accent } else { c.border })
+                    .bg(c.bg)
+                    .text_size(px(12.))
+                    .text_color(if is_placeholder { c.muted } else { c.text })
+                    .cursor_text()
+                    .child(display_text)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.state.note_input_focused = true;
+                        this.state.note_status = None;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div().flex().items_center().gap_2().child(
+                    div()
+                        .id("setting-note-save")
+                        .role(Role::Button)
+                        .aria_label(t(l, UiKey::SettingsNoteSave))
+                        .px_3()
+                        .py_1()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(if can_save { c.accent } else { c.border })
+                        .text_size(px(12.))
+                        .text_color(if can_save { c.accent } else { c.muted })
+                        .when(can_save, |d| d.cursor_pointer())
+                        .child(t(l, UiKey::SettingsNoteSave))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.submit_user_note(cx);
+                        })),
+                ),
+            );
+
+        if let Some((status_key, warn)) = self.state.note_status {
+            section = section.child(
+                div()
+                    .id("setting-note-status")
+                    .role(Role::Status)
+                    .aria_label(t(l, status_key))
+                    .text_size(px(12.))
+                    .text_color(if warn { c.warning } else { c.subtle })
+                    .child(t(l, status_key)),
+            );
+        }
+
+        section.into_any_element()
     }
 
     /// The "Check for updates" button, its inline status line and, when a newer release is found,
