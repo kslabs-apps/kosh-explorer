@@ -278,3 +278,235 @@ fn manual_check_status_and_settings_memory_round_trip() {
     s.update_etag = Some("bad\r\netag".into());
     assert!(Memory::from_settings(&s, "0.1.0").seen.is_none());
 }
+
+// issue: KE-013
+#[test]
+fn ke_013_install_passes_retry_failed_true() {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SEEN: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    fn capture(
+        file: &Path,
+        app_name: &str,
+        sums: &[u8],
+        signature: Option<&str>,
+        trust: &Trust,
+        retry_failed: bool,
+    ) -> Result<install::Installation, InstallError> {
+        assert_eq!(file, Path::new("kosh-explorer-v0.2.0-macos-arm64.dmg"));
+        assert_eq!(app_name, APP_NAME);
+        assert_eq!(sums, SUMS.as_bytes());
+        assert_eq!(signature, Some("sig-data"));
+        assert_eq!(trust.bundle_id, APP_ID);
+        SEEN.with(|c| c.set(Some(retry_failed)));
+        Ok(install::Installation::Installing)
+    }
+
+    SEEN.with(|c| c.set(None));
+    let v = Verified {
+        file: "kosh-explorer-v0.2.0-macos-arm64.dmg".into(),
+        sums: SUMS.as_bytes().to_vec(),
+        signature: "sig-data".into(),
+    };
+    let handed = install_with_fn(&v, &trust(), capture).expect("install should succeed");
+    assert_eq!(handed.said, "common.appUpdate.installing");
+    assert!(handed.why.is_none());
+    assert_eq!(
+        SEEN.with(|c| c.get()),
+        Some(true),
+        "explicit user retry must pass retry_failed = true"
+    );
+}
+
+// issue: KE-013
+#[cfg(target_os = "macos")]
+#[test]
+fn ke_013_retry_failed_clears_rolled_back_mac_marker() {
+    use std::cell::{Cell, RefCell};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    use ks_utility::app_update::confirm;
+    use ks_utility::app_update::install::{Context, Installation, Options, Refusal};
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let node_ok = Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !node_ok {
+        return;
+    }
+
+    thread_local! {
+        static RETRY_FLAG: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+    fn capture_retry(
+        _file: &Path,
+        _app_name: &str,
+        _sums: &[u8],
+        _signature: Option<&str>,
+        _trust: &Trust,
+        retry_failed: bool,
+    ) -> Result<Installation, InstallError> {
+        RETRY_FLAG.with(|c| c.set(Some(retry_failed)));
+        Ok(Installation::Installing)
+    }
+
+    let root = TempDir(std::env::temp_dir().join(format!(
+        "kosh-ke-013-{}",
+        std::process::id()
+    )));
+    let _ = std::fs::remove_dir_all(&root.0);
+    let make_app = |parent: &Path, ver: &str| {
+        let app = parent.join("Kosh Explorer.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+                 <key>CFBundleIdentifier</key><string>{APP_ID}</string>\
+                 <key>CFBundleShortVersionString</key><string>{ver}</string>\
+                 </dict></plist>"
+            ),
+        )
+        .unwrap();
+        let bin = app.join("Contents/MacOS/kosh");
+        std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        app
+    };
+
+    let apps_dir = root.0.join("apps");
+    let installed = make_app(&apps_dir, "0.1.1");
+    let dmg_src = root.0.join("dmg-src");
+    make_app(&dmg_src, "0.1.2");
+    let dmg_name = "kosh-explorer-v0.1.2-macos-arm64.dmg";
+    let dmg = root.0.join(dmg_name);
+    assert!(
+        Command::new("/usr/bin/hdiutil")
+            .args([
+                "create",
+                "-quiet",
+                "-srcfolder",
+                dmg_src.to_str().unwrap(),
+                "-volname",
+                "Kosh Explorer",
+                "-ov",
+                dmg.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let shasum_out = Command::new("/usr/bin/shasum")
+        .args(["-a", "256", dmg.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(shasum_out.status.success());
+    let sha = String::from_utf8(shasum_out.stdout)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
+    let sums = format!("{sha}  {dmg_name}\n");
+    let sums_path = root.0.join("SHA256SUMS");
+    std::fs::write(&sums_path, sums.as_bytes()).unwrap();
+
+    let sign_js = r#"
+const fs = require('fs');
+const crypto = require('crypto');
+const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+const sig = crypto.sign(null, fs.readFileSync(process.argv[1]), privateKey).toString('base64');
+console.log(pub);
+console.log(sig);
+"#;
+    let sign_out = Command::new("node")
+        .args(["-e", sign_js, sums_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(sign_out.status.success());
+    let stdout = String::from_utf8(sign_out.stdout).unwrap();
+    let mut lines = stdout.lines();
+    let pubkey = lines.next().unwrap().to_owned();
+    let sig = lines.next().unwrap().to_owned();
+
+    let test_trust = Trust {
+        bundle_id: APP_ID.into(),
+        current_version: "0.1.1".into(),
+        public_keys: vec![pubkey],
+    };
+
+    RETRY_FLAG.with(|c| c.set(None));
+    let verified = Verified { file: dmg.clone(), sums: sums.into_bytes(), signature: sig };
+    let _ = install_with_fn(&verified, &test_trust, capture_retry).unwrap();
+    let retry_failed = RETRY_FLAG.with(|c| c.get()).expect("retry_failed captured");
+    assert!(retry_failed);
+
+    let home = root.0.join("home");
+    let failed_marker = confirm::failed_path(APP_ID, &home);
+    std::fs::create_dir_all(failed_marker.parent().unwrap()).unwrap();
+    std::fs::write(
+        &failed_marker,
+        format!("{{\"version\":\"0.1.2\",\"sha256\":\"{sha}\",\"at\":\"2027-01-02T12:00:00Z\"}}\n"),
+    )
+    .unwrap();
+
+    let spawned_scripts = RefCell::new(Vec::<std::path::PathBuf>::new());
+    let start = |cmd: &[String]| -> std::io::Result<()> {
+        if let Some(script) = cmd.get(1) {
+            spawned_scripts.borrow_mut().push(script.into());
+        }
+        Ok(())
+    };
+    let ctx = Context {
+        os: "macos",
+        exe: Some(installed.join("Contents/MacOS/kosh")),
+        pid: std::process::id(),
+        start: &start,
+    };
+
+    let no_retry = Options { home: home.clone(), retry_failed: false, ..Options::default() };
+    let refused = install::install_with_options(
+        &verified.file,
+        APP_NAME,
+        &verified.sums,
+        Some(&verified.signature),
+        &test_trust,
+        &ctx,
+        &no_retry,
+    );
+    assert!(
+        matches!(refused, Err(InstallError::Refused(Refusal::PreviouslyFailed))),
+        "expected PreviouslyFailed when retry_failed=false, got {refused:?}"
+    );
+    assert!(failed_marker.exists());
+
+    let with_retry = Options { home, retry_failed, ..Options::default() };
+    let retried = install::install_with_options(
+        &verified.file,
+        APP_NAME,
+        &verified.sums,
+        Some(&verified.signature),
+        &test_trust,
+        &ctx,
+        &with_retry,
+    );
+    for script in spawned_scripts.borrow().iter() {
+        let _ = std::fs::remove_file(script);
+    }
+    assert!(
+        matches!(retried, Ok(Installation::Installing)),
+        "expected retry with retry_failed=true to proceed, got {retried:?}"
+    );
+    assert!(!failed_marker.exists(), "failed-update.json should be cleared on retry");
+}
