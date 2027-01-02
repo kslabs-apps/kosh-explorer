@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod icons;
+pub mod ledger;
 pub mod preview;
 pub mod state;
 pub mod strings;

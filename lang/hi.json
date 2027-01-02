@@ -69,5 +69,13 @@
   "tailscale.title": "Tailscale पीयर",
   "tailscale.unavailable": "Tailscale इंस्टॉल नहीं है या कोई पीयर उपलब्ध नहीं है।",
   "tailscale.online": "ऑनलाइन",
-  "tailscale.offline": "ऑफ़लाइन"
+  "tailscale.offline": "ऑफ़लाइन",
+  "settings.noteTitle": "दिक्कत या सुझाव लिखें",
+  "settings.noteBug": "बग",
+  "settings.noteUxPolish": "यूआई सुधार",
+  "settings.noteIdea": "सुझाव",
+  "settings.notePlaceholder": "छोटा नोट इस डिवाइस पर ऑफ़लाइन सेव होगा…",
+  "settings.noteSave": "नोट सेव करें",
+  "settings.noteSaved": "नोट ऑफ़लाइन सेव हुआ।",
+  "settings.noteError": "नोट सेव नहीं हो सका।"
 }

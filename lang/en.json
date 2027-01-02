@@ -69,5 +69,13 @@
   "tailscale.title": "Tailscale peers",
   "tailscale.unavailable": "Tailscale is not installed or no peers are available.",
   "tailscale.online": "Online",
-  "tailscale.offline": "Offline"
+  "tailscale.offline": "Offline",
+  "settings.noteTitle": "Note an issue or idea",
+  "settings.noteBug": "Bug",
+  "settings.noteUxPolish": "UX Polish",
+  "settings.noteIdea": "Idea",
+  "settings.notePlaceholder": "Short note saved offline on this device…",
+  "settings.noteSave": "Save note",
+  "settings.noteSaved": "Note saved offline.",
+  "settings.noteError": "Could not save note."
 }
