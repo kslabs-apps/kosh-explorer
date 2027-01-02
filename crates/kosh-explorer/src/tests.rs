@@ -502,3 +502,292 @@ fn settings_note_form_saves_offline_user_note(cx: &mut TestAppContext) {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+// A1: selection and cursor stay pinned to filename across size/indexed/manual sorts.
+// issue: KE-003
+#[test]
+fn ke_003_selection_and_cursor_follow_filename_across_size_sorts() {
+    let dir = PathBuf::from("/aiDevTest/sort-remap");
+    let mut state = ExplorerState::new(dir.clone(), Settings::default());
+    let mut sort = state.settings.sort;
+    sort.by = SortBy::Size;
+    sort.descending = true;
+    state.settings.sort = sort;
+
+    state.left_data.set_entries(
+        dir.clone(),
+        vec![
+            fake_entry("Alpha", Kind::Folder, 0, 10),
+            fake_entry("Beta", Kind::Folder, 0, 11),
+            fake_entry("big.txt", Kind::File, 1_000, 12),
+            fake_entry("small.txt", Kind::File, 10, 13),
+        ],
+        sort,
+        false,
+    );
+
+    // Before sizing finishes, folders have size 0, so order is: big.txt (0), small.txt (1), Alpha (2), Beta (3).
+    let small_idx = state
+        .left_data
+        .rows
+        .iter()
+        .position(|r| r.os_name == "small.txt")
+        .unwrap();
+    let alpha_idx = state
+        .left_data
+        .rows
+        .iter()
+        .position(|r| r.os_name == "Alpha")
+        .unwrap();
+    state.left_data.selected.clear();
+    state.left_data.selected.insert(small_idx);
+    state.left_data.cursor = alpha_idx;
+
+    // mark_sizing_done reorders rows so Alpha (5000) and Beta (2000) jump ahead of big.txt & small.txt.
+    state
+        .left_data
+        .update_folder_size(OsString::from("Alpha"), 5_000, true);
+    state
+        .left_data
+        .update_folder_size(OsString::from("Beta"), 2_000, true);
+    state.left_data.mark_sizing_done();
+    assert_eq!(state.left_data.selected_paths(), vec![dir.join("small.txt")]);
+    assert_eq!(state.left_data.rows[state.left_data.cursor].os_name, "Alpha");
+
+    // apply_indexed_folder_sizes reorders rows again (Beta becomes largest).
+    state.left_data.apply_indexed_folder_sizes(vec![
+        (OsString::from("Alpha"), 50),
+        (OsString::from("Beta"), 9_000),
+    ]);
+    assert_eq!(state.left_data.selected_paths(), vec![dir.join("small.txt")]);
+    assert_eq!(state.left_data.rows[state.left_data.cursor].os_name, "Alpha");
+
+    // toggle_sort reorders rows by Name while keeping selection and cursor on the same filenames.
+    state.toggle_sort(SortBy::Name);
+    assert_eq!(state.left_data.selected_paths(), vec![dir.join("small.txt")]);
+    assert_eq!(state.left_data.rows[state.left_data.cursor].os_name, "Alpha");
+}
+
+// A2: file-list shortcuts (especially delete) must not fire while typing in inputs/overlays.
+// issue: KE-004
+#[gpui::test]
+fn ke_004_delete_and_list_shortcuts_do_not_fire_in_text_inputs(cx: &mut TestAppContext) {
+    cx.update(bind_keys);
+    let entries = vec![
+        fake_entry("important.txt", Kind::File, 128, 10),
+        fake_entry("other.txt", Kind::File, 64, 11),
+    ];
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut v = KoshWindow::new_synthetic(
+            PathBuf::from("/aiDevTest/keys"),
+            entries,
+            Settings::default(),
+            cx,
+        );
+        v.state.left_data.select_only(0);
+        window.focus(&v.focus, cx);
+        v
+    });
+    let redraw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.resize(Size::new(px(1280.), px(800.)));
+            window.draw(cx).clear(cx);
+        });
+    };
+    redraw(cx);
+
+    let mod_key = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+
+    // 1. Rename prompt: Delete / Cmd+Backspace / Shift+Delete / Space must never start a delete job.
+    cx.simulate_keystrokes("f2");
+    redraw(cx);
+    assert!(view.read_with(cx, |v, _| v.state.modal.is_some()));
+    cx.simulate_keystrokes(&format!("delete {mod_key}-backspace shift-delete space"));
+    redraw(cx);
+    assert!(
+        view.read_with(cx, |v, _| v.state.active_op.is_none()),
+        "delete key in rename prompt must not start a delete operation"
+    );
+    assert!(view.read_with(cx, |v, _| matches!(
+        &v.state.modal,
+        Some(ModalState::Prompt { value, .. }) if value == "important.txt "
+    )));
+    cx.simulate_keystrokes("escape");
+    redraw(cx);
+
+    // 2. Search bar: Delete / Cmd+Backspace / Shift+Delete / Space / Backspace must never delete or navigate.
+    cx.simulate_keystrokes(&format!("{mod_key}-f"));
+    redraw(cx);
+    assert!(view.read_with(cx, |v, _| v.state.search_open));
+    cx.simulate_keystrokes(&format!("a space delete {mod_key}-backspace shift-delete backspace"));
+    redraw(cx);
+    assert!(
+        view.read_with(cx, |v, _| v.state.active_op.is_none()),
+        "delete key in search bar must not start a delete operation"
+    );
+    assert!(view.read_with(cx, |v, _| v.state.search_open));
+    assert_eq!(view.read_with(cx, |v, _| v.state.search_query.clone()), "a");
+    cx.simulate_keystrokes("escape");
+    redraw(cx);
+
+    // 3. Path bar & Quick-Open: Delete shortcuts must never start a delete operation.
+    cx.simulate_keystrokes(&format!("{mod_key}-l"));
+    redraw(cx);
+    cx.simulate_keystrokes(&format!("delete {mod_key}-backspace shift-delete"));
+    redraw(cx);
+    assert!(
+        view.read_with(cx, |v, _| v.state.active_op.is_none()),
+        "delete key in path bar must not start a delete operation"
+    );
+    cx.simulate_keystrokes("escape");
+    redraw(cx);
+
+    cx.simulate_keystrokes(&format!("{mod_key}-p"));
+    redraw(cx);
+    cx.simulate_keystrokes(&format!("delete {mod_key}-backspace shift-delete"));
+    redraw(cx);
+    assert!(
+        view.read_with(cx, |v, _| v.state.active_op.is_none()),
+        "delete key in quick-open must not start a delete operation"
+    );
+
+    // Direct action dispatch while overlay is active must also be refused by handlers.
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::window::DeleteSelected), cx);
+        window.dispatch_action(Box::new(crate::window::DeletePermanent), cx);
+    });
+    assert!(
+        view.read_with(cx, |v, _| v.state.active_op.is_none()),
+        "direct DeleteSelected/DeletePermanent dispatch in overlay must be refused"
+    );
+}
+
+// B1: Windows file open & terminal launch never pass paths through `cmd /C start` or `/K cd /D`.
+// issue: KE-007
+#[test]
+fn ke_007_windows_open_and_terminal_avoid_cmd_start_shell_metachars() {
+    use std::path::Path;
+    for raw in [
+        r"C:\tmp\a&calc.txt",
+        r"C:\tmp\%TEMP%\doc.txt",
+        r"C:\tmp\a^b.txt",
+    ] {
+        let p = Path::new(raw);
+        let open = kosh_platform::windows_shell_open_spec(p);
+        assert_eq!(open.operation, "open");
+        assert_eq!(open.file, p);
+        assert!(open.parameters.is_none());
+        assert_eq!(open.show_cmd, kosh_platform::SW_SHOWNORMAL);
+
+        let term = kosh_platform::windows_terminal_spec(p);
+        assert_eq!(term.program, "cmd.exe");
+        assert!(term.args.is_empty(), "must never pass /C start or /K cd /D: {:?}", term.args);
+        assert_eq!(term.current_dir, p);
+        assert_eq!(term.creation_flags, kosh_platform::CREATE_NEW_CONSOLE);
+        assert_eq!(term.creation_flags, 0x0000_0010);
+    }
+}
+
+// A7: real error paths write anonymized EventCodes into fault-journal.jsonl (no paths/filenames).
+// issue: KE-008
+#[gpui::test]
+fn ke_008_real_error_paths_write_anonymized_fault_journal(cx: &mut TestAppContext) {
+    use crate::ledger::{self, EventCode, FAULT_JOURNAL_FILE, FaultJournal};
+    use kosh_core::drives::WatchEvent;
+    use kosh_core::ops::{self, Answer, Job};
+    use kosh_platform::RealFs;
+
+    let tmp = std::env::temp_dir().join(format!("kosh-a7-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let cfg = tmp.join("settings.cfg");
+    let target_dir = tmp.join("secret-folder-name");
+    std::fs::create_dir_all(&target_dir).unwrap();
+
+    cx.update(bind_keys);
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut w = KoshWindow::new_synthetic(
+            target_dir.clone(),
+            Vec::new(),
+            Settings::default(),
+            cx,
+        );
+        w.settings_file = Some(cfg.clone());
+        w
+    });
+
+    // 1. Trigger a real invalid-name error via ops::run(&RealFs, CreateFolder) -> finish_job_report.
+    let cancel = AtomicBool::new(false);
+    let invalid_report = ops::run(
+        &RealFs,
+        Job::CreateFolder {
+            parent: target_dir.clone(),
+            name: "bad/name-secret.txt".into(),
+            windows_rules: false,
+        },
+        &cancel,
+        &mut |_| Answer::Cancel,
+        &mut |_| true,
+    );
+    assert_eq!(invalid_report.skipped.len(), 1);
+    view.update(cx, |v, cx| v.finish_job_report(invalid_report, cx));
+
+    // 2. Trigger a real watcher-overflow event.
+    view.update(cx, |v, cx| v.handle_watch_event(WatchEvent::Overflow(7), cx));
+
+    // 3. Trigger a real PermissionDenied error on Unix by trying to delete/create inside a read-only dir.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = target_dir.join("locked-dir");
+        std::fs::create_dir_all(&locked).unwrap();
+        let prev = std::fs::metadata(&locked).unwrap().permissions();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let perm_report = ops::run(
+            &RealFs,
+            Job::CreateFolder {
+                parent: locked.clone(),
+                name: "child-secret".into(),
+                windows_rules: false,
+            },
+            &cancel,
+            &mut |_| Answer::Cancel,
+            &mut |_| true,
+        );
+        std::fs::set_permissions(&locked, prev).unwrap();
+        if !perm_report.skipped.is_empty() {
+            view.update(cx, |v, cx| v.finish_job_report(perm_report, cx));
+        }
+    }
+
+    let jpath = ledger::ledger_dir(&tmp).join(FAULT_JOURNAL_FILE);
+    assert!(jpath.is_file(), "expected real fault journal file at {}", jpath.display());
+    let raw = std::fs::read_to_string(&jpath).unwrap();
+    assert!(!raw.contains("secret-folder-name"), "journal leaked folder name: {raw}");
+    assert!(!raw.contains("bad/name-secret.txt"), "journal leaked filename: {raw}");
+    assert!(!raw.contains("child-secret"), "journal leaked child name: {raw}");
+
+    let loaded = FaultJournal::load(&ledger::ledger_dir(&tmp), ledger::now_unix_secs()).unwrap();
+    let codes: Vec<EventCode> = loaded.entries.iter().map(|e| e.code).collect();
+    assert!(codes.contains(&EventCode::OpInvalidName), "missing OpInvalidName in {codes:?}");
+    assert!(
+        codes.contains(&EventCode::WatchOverflowRescan),
+        "missing WatchOverflowRescan in {codes:?}"
+    );
+    #[cfg(unix)]
+    assert!(
+        codes.contains(&EventCode::OpPermissionDenied) || std::env::var_os("USER").is_some_and(|u| u == "root"),
+        "missing OpPermissionDenied in {codes:?}"
+    );
+
+    // Off switch stops recording real errors.
+    let before = loaded.entries.len();
+    view.update(cx, |v, cx| {
+        v.state.settings.journal_enabled = false;
+        v.handle_watch_event(WatchEvent::Overflow(8), cx);
+    });
+    let after = FaultJournal::load(&ledger::ledger_dir(&tmp), ledger::now_unix_secs()).unwrap();
+    assert_eq!(after.entries.len(), before);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -92,12 +92,12 @@ macro_rules! main_key {
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
+        // Global window & overlay shortcuts.
         KeyBinding::new(main_key!("t"), NewTab, None),
         KeyBinding::new(main_key!("w"), CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("f3", ToggleSplit, None),
         KeyBinding::new("f6", FocusOtherPane, None),
-        KeyBinding::new("f5", CopyToOtherPane, None),
         KeyBinding::new(main_key!("1"), SetListView, None),
         KeyBinding::new(main_key!("2"), SetColumnView, None),
         KeyBinding::new(main_key!("l"), EditPath, None),
@@ -106,20 +106,22 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-left", GoBack, None),
         KeyBinding::new("alt-right", GoForward, None),
         KeyBinding::new("alt-up", GoUp, None),
-        KeyBinding::new("backspace", GoUp, None),
-        KeyBinding::new("up", MoveUp, None),
-        KeyBinding::new("down", MoveDown, None),
-        KeyBinding::new("enter", OpenSelected, None),
-        KeyBinding::new("f2", RenameSelected, None),
-        KeyBinding::new(main_key!("z"), UndoBatchRename, None),
         KeyBinding::new(main_key!("p"), OpenQuickJump, None),
-        KeyBinding::new("space", TogglePreview, None),
-        KeyBinding::new("delete", DeleteSelected, None),
-        KeyBinding::new(main_key!("backspace"), DeleteSelected, None),
-        KeyBinding::new("shift-delete", DeletePermanent, None),
-        KeyBinding::new(main_key!("shift-backspace"), DeletePermanent, None),
         KeyBinding::new(main_key!(","), ToggleSettings, None),
         KeyBinding::new("escape", DismissOverlay, None),
+        // File-list shortcuts: strictly scoped to the `FileList` key context (A2).
+        KeyBinding::new("f5", CopyToOtherPane, Some("FileList")),
+        KeyBinding::new("backspace", GoUp, Some("FileList")),
+        KeyBinding::new("up", MoveUp, Some("FileList")),
+        KeyBinding::new("down", MoveDown, Some("FileList")),
+        KeyBinding::new("enter", OpenSelected, Some("FileList")),
+        KeyBinding::new("f2", RenameSelected, Some("FileList")),
+        KeyBinding::new(main_key!("z"), UndoBatchRename, Some("FileList")),
+        KeyBinding::new("space", TogglePreview, Some("FileList")),
+        KeyBinding::new("delete", DeleteSelected, Some("FileList")),
+        KeyBinding::new(main_key!("backspace"), DeleteSelected, Some("FileList")),
+        KeyBinding::new("shift-delete", DeletePermanent, Some("FileList")),
+        KeyBinding::new(main_key!("shift-backspace"), DeletePermanent, Some("FileList")),
     ]);
 }
 
@@ -259,6 +261,85 @@ impl KoshWindow {
             let _ = std::fs::create_dir_all(parent);
         }
         let _ = std::fs::write(path, self.state.settings.encode());
+    }
+
+    /// Returns true whenever any text input or overlay is active (blocks file-list shortcuts: A2).
+    pub fn has_text_input_or_overlay(&self) -> bool {
+        self.state.search_open
+            || self.state.path_editing
+            || self.state.quick_open
+            || self.state.modal.is_some()
+            || self.state.settings_open
+            || self.state.context_menu.is_some()
+    }
+
+    /// Writes one anonymized diagnostic [`ledger::EventCode`] to `fault-journal.jsonl` if enabled (A7).
+    pub(crate) fn record_fault(&self, code: ledger::EventCode) {
+        if !self.state.settings.journal_enabled {
+            return;
+        }
+        let Some(app_data_dir) =
+            ledger::app_data_dir_from_settings_file(self.settings_file.as_deref())
+        else {
+            return;
+        };
+        let _ = ledger::record_fault_event(
+            &app_data_dir,
+            true,
+            code,
+            ledger::now_unix_secs(),
+        );
+    }
+
+    pub(crate) fn record_report_faults(&self, report: &ops::Report) {
+        for item in &report.skipped {
+            if let Some(code) = event_code_for_skip_reason(&item.reason) {
+                self.record_fault(code);
+            }
+        }
+        if report.skipped.is_empty() && report.space_missing.is_some() {
+            self.record_fault(ledger::EventCode::OpDiskFull);
+        }
+        if report.skipped.is_empty() && report.drive_lost {
+            self.record_fault(ledger::EventCode::OpDriveRemoved);
+        }
+    }
+
+    pub(crate) fn finish_job_report(&mut self, report: ops::Report, cx: &mut Context<Self>) {
+        self.state.active_op = None;
+        self.record_report_faults(&report);
+        let lang = self.state.settings.language;
+        self.state.status_notice = Some(if report.cancelled {
+            t(lang, UiKey::OperationCancelled).into()
+        } else if !report.skipped.is_empty() {
+            t(lang, UiKey::OperationSkipped)
+                .replace("{done}", &report.completed.to_string())
+                .replace("{skipped}", &report.skipped.len().to_string())
+        } else {
+            t(lang, UiKey::OperationDone).replace("{count}", &report.completed.to_string())
+        });
+        self.reload_active(cx);
+        if self.state.tabs.right.is_some() {
+            let lp = self.state.tabs.left.current().path.clone();
+            let rp = self.state.tabs.right.as_ref().map(|r| r.current().path.clone());
+            self.load_pane(false, lp, cx);
+            if let Some(rp) = rp {
+                self.load_pane(true, rp, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Handles a watcher event, recording `WatchOverflowRescan` and reloading on overflow (A7).
+    pub fn handle_watch_event(
+        &mut self,
+        event: kosh_core::drives::WatchEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, kosh_core::drives::WatchEvent::Overflow(_)) {
+            self.record_fault(ledger::EventCode::WatchOverflowRescan);
+            self.reload_active(cx);
+        }
     }
 
     fn sync_fault_journal_toggle(&self) {
@@ -439,6 +520,10 @@ impl KoshWindow {
                         }
                     }
                     Err(e) => {
+                        if let Some(code) = event_code_for_io_error(&e) {
+                            this.record_fault(code);
+                        }
+                        let data = this.state.pane_data_mut(right);
                         data.path = path.clone();
                         data.rows.clear();
                         data.load_error = Some(e.to_string());
@@ -762,32 +847,7 @@ impl KoshWindow {
                         this.state.modal = Some(ModalState::from_question(q, Some(resp)));
                     }
                     if let Ok(report) = done_rx.try_recv() {
-                        this.state.active_op = None;
-                        let lang = this.state.settings.language;
-                        this.state.status_notice = Some(if report.cancelled {
-                            t(lang, UiKey::OperationCancelled).into()
-                        } else if !report.skipped.is_empty() {
-                            t(lang, UiKey::OperationSkipped)
-                                .replace("{done}", &report.completed.to_string())
-                                .replace("{skipped}", &report.skipped.len().to_string())
-                        } else {
-                            t(lang, UiKey::OperationDone)
-                                .replace("{count}", &report.completed.to_string())
-                        });
-                        this.reload_active(cx);
-                        if this.state.tabs.right.is_some() {
-                            let lp = this.state.tabs.left.current().path.clone();
-                            let rp = this.state
-                                .tabs
-                                .right
-                                .as_ref()
-                                .map(|r| r.current().path.clone());
-                            this.load_pane(false, lp, cx);
-                            if let Some(rp) = rp {
-                                this.load_pane(true, rp, cx);
-                            }
-                        }
-                        cx.notify();
+                        this.finish_job_report(report, cx);
                         return false;
                     }
                     cx.notify();
@@ -842,6 +902,9 @@ impl KoshWindow {
                             self.reload_active(cx);
                         }
                         Err(e) => {
+                            if let Some(code) = event_code_for_io_error(&e) {
+                                self.record_fault(code);
+                            }
                             self.state.status_notice = Some(e.to_string());
                         }
                     }
@@ -890,7 +953,7 @@ impl KoshWindow {
             match modal {
                 ModalState::Prompt { value, .. } => {
                     let ks = &ev.keystroke;
-                    if ks.key == "backspace" {
+                    if ks.key == "backspace" && !ks.modifiers.control && !ks.modifiers.platform {
                         value.pop();
                         cx.notify();
                     } else if ks.key == "enter" {
@@ -927,7 +990,7 @@ impl KoshWindow {
                         BatchField::Suffix => &mut opts.suffix,
                         BatchField::StartNumber => start_text,
                     };
-                    if ks.key == "backspace" {
+                    if ks.key == "backspace" && !ks.modifiers.control && !ks.modifiers.platform {
                         buf.pop();
                         modal.recompute_batch_plan();
                         cx.notify();
@@ -950,7 +1013,7 @@ impl KoshWindow {
         }
         if self.state.settings_open && self.state.note_input_focused {
             let ks = &ev.keystroke;
-            if ks.key == "backspace" {
+            if ks.key == "backspace" && !ks.modifiers.control && !ks.modifiers.platform {
                 self.state.note_text.pop();
                 self.state.note_status = None;
                 cx.notify();
@@ -973,7 +1036,7 @@ impl KoshWindow {
         }
         if self.state.quick_open {
             let ks = &ev.keystroke;
-            if ks.key == "backspace" {
+            if ks.key == "backspace" && !ks.modifiers.control && !ks.modifiers.platform {
                 self.state.quick_query.pop();
                 self.run_quick_search(cx);
             } else if ks.key == "down" {
@@ -1014,7 +1077,7 @@ impl KoshWindow {
         }
         if self.state.path_editing {
             let ks = &ev.keystroke;
-            if ks.key == "backspace" {
+            if ks.key == "backspace" && !ks.modifiers.control && !ks.modifiers.platform {
                 self.state.path_input.pop();
                 cx.notify();
             } else if ks.key == "enter" {
@@ -1038,7 +1101,7 @@ impl KoshWindow {
         }
         if self.state.search_open {
             let ks = &ev.keystroke;
-            if ks.key == "backspace" {
+            if ks.key == "backspace" && !ks.modifiers.control && !ks.modifiers.platform {
                 self.state.search_query.pop();
                 self.run_search(cx);
             } else if let Some(s) = &ks.key_char
@@ -1103,6 +1166,9 @@ impl KoshWindow {
     }
 
     fn on_copy_to_other(&mut self, _: &CopyToOtherPane, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_text_input_or_overlay() {
+            return;
+        }
         let Some(dest) = self.state.tabs.other_pane_path().cloned() else { return };
         let sources = self.state.active_data().selected_paths();
         if sources.is_empty() {
@@ -1179,7 +1245,7 @@ impl KoshWindow {
     }
 
     fn on_go_up(&mut self, _: &GoUp, _: &mut Window, cx: &mut Context<Self>) {
-        if self.state.path_editing || self.state.search_open || self.state.modal.is_some() {
+        if self.has_text_input_or_overlay() {
             return;
         }
         if self.state.tabs.active_pane_mut().current_mut().go_up() {
@@ -1188,6 +1254,9 @@ impl KoshWindow {
     }
 
     fn on_move_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_text_input_or_overlay() {
+            return;
+        }
         self.state.active_data_mut().move_cursor(-1);
         if self.state.preview_open {
             self.refresh_preview(cx);
@@ -1197,6 +1266,9 @@ impl KoshWindow {
     }
 
     fn on_move_down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_text_input_or_overlay() {
+            return;
+        }
         self.state.active_data_mut().move_cursor(1);
         if self.state.preview_open {
             self.refresh_preview(cx);
@@ -1206,7 +1278,7 @@ impl KoshWindow {
     }
 
     fn on_open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
-        if self.state.modal.is_some() || self.state.path_editing {
+        if self.has_text_input_or_overlay() {
             return;
         }
         let target = {
@@ -1225,6 +1297,9 @@ impl KoshWindow {
     }
 
     fn on_rename(&mut self, _: &RenameSelected, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_text_input_or_overlay() {
+            return;
+        }
         let selected_paths = self.state.active_data().selected_paths();
         if selected_paths.len() > 1 {
             let existing: HashSet<std::ffi::OsString> = self
@@ -1257,7 +1332,7 @@ impl KoshWindow {
     }
 
     fn on_undo_batch_rename(&mut self, _: &UndoBatchRename, _: &mut Window, cx: &mut Context<Self>) {
-        if self.state.modal.is_some() || self.state.path_editing || self.state.search_open || self.state.quick_open {
+        if self.has_text_input_or_overlay() {
             return;
         }
         let Some(batch) = self.state.undo_stack.pop() else { return };
@@ -1270,6 +1345,9 @@ impl KoshWindow {
                 self.reload_active(cx);
             }
             Err(e) => {
+                if let Some(code) = event_code_for_io_error(&e) {
+                    self.record_fault(code);
+                }
                 self.state.status_notice = Some(e.to_string());
                 cx.notify();
             }
@@ -1289,11 +1367,7 @@ impl KoshWindow {
     }
 
     fn on_toggle_preview(&mut self, _: &TogglePreview, _: &mut Window, cx: &mut Context<Self>) {
-        if self.state.modal.is_some()
-            || self.state.path_editing
-            || self.state.search_open
-            || self.state.quick_open
-        {
+        if self.has_text_input_or_overlay() {
             return;
         }
         self.state.preview_open = !self.state.preview_open;
@@ -1306,6 +1380,9 @@ impl KoshWindow {
     }
 
     fn on_delete(&mut self, _: &DeleteSelected, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_text_input_or_overlay() {
+            return;
+        }
         let sources = self.state.active_data().selected_paths();
         if sources.is_empty() {
             return;
@@ -1324,6 +1401,9 @@ impl KoshWindow {
     }
 
     fn on_delete_permanent(&mut self, _: &DeletePermanent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_text_input_or_overlay() {
+            return;
+        }
         let sources = self.state.active_data().selected_paths();
         if sources.is_empty() {
             return;
@@ -3967,6 +4047,11 @@ impl Render for KoshWindow {
         div()
             .id("kosh-root")
             .track_focus(&self.focus)
+            .key_context(if self.has_text_input_or_overlay() {
+                "OverlayInput"
+            } else {
+                "FileList"
+            })
             .size_full()
             .bg(c.bg)
             .text_color(c.text)
@@ -4164,18 +4249,50 @@ fn list_drives() -> Vec<DriveEntry> {
         .collect()
 }
 
+pub fn event_code_for_skip_reason(reason: &ops::SkipReason) -> Option<ledger::EventCode> {
+    use ledger::EventCode;
+    use ops::SkipReason;
+    match reason {
+        SkipReason::DiskFull { .. } => Some(EventCode::OpDiskFull),
+        SkipReason::DriveRemoved => Some(EventCode::OpDriveRemoved),
+        SkipReason::VerifyMismatch => Some(EventCode::OpVerifyMismatch),
+        SkipReason::SourceChanged => Some(EventCode::OpSourceChanged),
+        SkipReason::PermissionDenied => Some(EventCode::OpPermissionDenied),
+        SkipReason::InUse => Some(EventCode::OpInUse),
+        SkipReason::LinkNotPermitted => Some(EventCode::OpLinkNotPermitted),
+        SkipReason::AppExecLink => Some(EventCode::OpAppExecLinkSkipped),
+        SkipReason::CloudDeclined => Some(EventCode::OpCloudHydrateDeclined),
+        SkipReason::ReadOnlyDeclined => Some(EventCode::OpReadOnlyDeclined),
+        SkipReason::InvalidName(_) => Some(EventCode::OpInvalidName),
+        SkipReason::Io(std::io::ErrorKind::PermissionDenied) => Some(EventCode::OpPermissionDenied),
+        SkipReason::Io(std::io::ErrorKind::StorageFull) => Some(EventCode::OpDiskFull),
+        SkipReason::Io(std::io::ErrorKind::InvalidInput) => Some(EventCode::OpInvalidName),
+        _ => None,
+    }
+}
+
+pub fn event_code_for_io_error(err: &std::io::Error) -> Option<ledger::EventCode> {
+    use ledger::EventCode;
+    if matches!(err.raw_os_error(), Some(28 | 112 | 39)) {
+        return Some(EventCode::OpDiskFull);
+    }
+    if matches!(err.raw_os_error(), Some(36 | 63 | 123 | 206)) {
+        return Some(EventCode::OpInvalidName);
+    }
+    match err.kind() {
+        std::io::ErrorKind::PermissionDenied => Some(EventCode::OpPermissionDenied),
+        std::io::ErrorKind::StorageFull => Some(EventCode::OpDiskFull),
+        std::io::ErrorKind::InvalidInput => Some(EventCode::OpInvalidName),
+        _ => None,
+    }
+}
+
 fn open_with_os(path: &Path) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("/usr/bin/open").arg(path).spawn();
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("cmd")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["/C", "start", ""])
-            .arg(path)
-            .spawn();
+        let _ = kosh_platform::open_with_os(path);
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
@@ -4225,13 +4342,7 @@ fn open_os_terminal(dir: &Path) {
         .spawn();
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("cmd")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["/C", "start", "cmd.exe", "/K", "cd", "/D"])
-            .arg(dir)
-            .spawn();
+        let _ = kosh_platform::open_os_terminal(dir);
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {

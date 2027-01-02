@@ -179,6 +179,11 @@ pub trait Fs: Send + Sync {
     fn finish(&self, path: &Path, like: &Meta) -> io::Result<()>;
     /// Renames in one step. `AlreadyExists` when `to` is there, `CrossesDevices` when on another volume.
     fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Writes a short crash-recovery manifest atomically (`create_new` + `sync_all`) before a
+    /// colliding two-phase batch rename. Removed once the batch completes or rolls back.
+    fn write_manifest(&self, _path: &Path, _bytes: &[u8]) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
     /// Renames a file or link in one step onto `to`. When it fails, `to` is what it was (F8).
     /// Also handles case-only rename when `from` and `to` differ only in letter case (F6).
     fn replace(&self, from: &Path, to: &Path) -> io::Result<()>;

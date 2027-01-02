@@ -571,3 +571,133 @@ fn real_fs_apfs_clonefile_same_volume_and_fallback() {
     assert_eq!(fs::read(&a).unwrap(), b"alpha");
     assert_eq!(fs::read(&b).unwrap(), b"beta");
 }
+
+// A3: macOS exFAT lacks RENAME_EXCL (renamex_np returns ENOTSUP / 45); rename_new must fall back
+// cleanly for regular files (create_new placeholder) and directories (check NotFound, never file placeholder).
+// issue: KE-005
+#[cfg(target_os = "macos")]
+#[test]
+fn ke_005_exfat_rename_new_and_ops_files_and_dirs() {
+    use std::process::Command;
+
+    struct ExfatMount {
+        _root: TempRoot,
+        dmg: PathBuf,
+        mount: PathBuf,
+        attached: bool,
+    }
+
+    impl Drop for ExfatMount {
+        fn drop(&mut self) {
+            if self.attached {
+                let status = Command::new("hdiutil")
+                    .args(["detach"])
+                    .arg(&self.mount)
+                    .status();
+                if !matches!(status, Ok(s) if s.success()) {
+                    let _ = Command::new("hdiutil")
+                        .args(["detach", "-force"])
+                        .arg(&self.mount)
+                        .status();
+                }
+            }
+            let _ = fs::remove_file(&self.dmg);
+            let _ = fs::remove_dir(&self.mount);
+        }
+    }
+
+    let root = TempRoot::new("exfat-a3");
+    let dmg = root.path().join("test.dmg");
+    let mount = root.path().join("mnt");
+    fs::create_dir_all(&mount).unwrap();
+
+    let create_out = Command::new("hdiutil")
+        .args(["create", "-size", "16m", "-fs", "ExFAT", "-volname", "KoshExfat", "-ov"])
+        .arg(&dmg)
+        .output()
+        .expect("run hdiutil create");
+    assert!(
+        create_out.status.success(),
+        "hdiutil create failed: {}",
+        String::from_utf8_lossy(&create_out.stderr)
+    );
+    let attach_out = Command::new("hdiutil")
+        .args(["attach", "-nobrowse", "-mountpoint"])
+        .arg(&mount)
+        .arg(&dmg)
+        .output()
+        .expect("run hdiutil attach");
+    assert!(
+        attach_out.status.success(),
+        "hdiutil attach failed: {}",
+        String::from_utf8_lossy(&attach_out.stderr)
+    );
+    let vol = ExfatMount { _root: root, dmg, mount: mount.clone(), attached: true };
+    let fs_impl = RealFs;
+
+    // 1. Regular file rename_new succeeds and rejects collisions without overwriting.
+    let f1 = vol.mount.join("one.txt");
+    let f2 = vol.mount.join("two.txt");
+    fs::write(&f1, b"first").unwrap();
+    fs_impl.rename_new(&f1, &f2).expect("exfat file rename_new");
+    assert!(!f1.exists());
+    assert_eq!(fs::read(&f2).unwrap(), b"first");
+
+    let f3 = vol.mount.join("three.txt");
+    fs::write(&f3, b"third").unwrap();
+    let col_err = fs_impl.rename_new(&f3, &f2).unwrap_err();
+    assert_eq!(col_err.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&f2).unwrap(), b"first");
+    assert_eq!(fs::read(&f3).unwrap(), b"third");
+
+    // 2. Directory rename_new succeeds (never creates a file placeholder!) and rejects collisions.
+    let d1 = vol.mount.join("dir_one");
+    let d2 = vol.mount.join("dir_two");
+    fs::create_dir(&d1).unwrap();
+    fs::write(d1.join("inside.txt"), b"nested").unwrap();
+    fs_impl.rename_new(&d1, &d2).expect("exfat dir rename_new");
+    assert!(!d1.exists());
+    assert_eq!(fs::read(d2.join("inside.txt")).unwrap(), b"nested");
+
+    let d3 = vol.mount.join("dir_three");
+    fs::create_dir(&d3).unwrap();
+    let dir_col = fs_impl.rename_new(&d3, &d2).unwrap_err();
+    assert_eq!(dir_col.kind(), io::ErrorKind::AlreadyExists);
+    assert!(d3.is_dir());
+
+    // 3. ops::run Copy + Rename onto exFAT work end-to-end.
+    let cancel = AtomicBool::new(false);
+    let src_root = vol._root.path().join("src");
+    fs::create_dir_all(&src_root).unwrap();
+    let src_file = src_root.join("copied.txt");
+    fs::write(&src_file, b"payload-exfat").unwrap();
+    let copy_rep = ops::run(
+        &fs_impl,
+        Job::Copy {
+            sources: vec![src_file],
+            dest_dir: vol.mount.clone(),
+            windows_rules: false,
+        },
+        &cancel,
+        &mut |_| Answer::Cancel,
+        &mut |_| true,
+    );
+    assert!(copy_rep.skipped.is_empty(), "unexpected copy skips: {:?}", copy_rep.skipped);
+    assert_eq!(copy_rep.completed, 1);
+    assert_eq!(fs::read(vol.mount.join("copied.txt")).unwrap(), b"payload-exfat");
+
+    let ren_rep = ops::run(
+        &fs_impl,
+        Job::Rename {
+            source: vol.mount.join("copied.txt"),
+            new_name: "COPIED.TXT".into(),
+            windows_rules: false,
+        },
+        &cancel,
+        &mut |_| Answer::Cancel,
+        &mut |_| true,
+    );
+    assert!(ren_rep.skipped.is_empty(), "unexpected rename skips: {:?}", ren_rep.skipped);
+    assert_eq!(ren_rep.completed, 1);
+    assert_eq!(fs::read(vol.mount.join("COPIED.TXT")).unwrap(), b"payload-exfat");
+}
