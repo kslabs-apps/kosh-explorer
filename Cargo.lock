@@ -2745,7 +2745,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 name = "kosh-core"
 version = "0.0.0"
 dependencies = [
- "ks-utility 0.0.0 (git+https://github.com/kslabs-apps/ks-core?rev=0a3475d)",
+ "ks-utility",
  "unicode-segmentation",
 ]
 
@@ -2757,7 +2757,7 @@ dependencies = [
  "gpui_platform",
  "kosh-core",
  "kosh-platform",
- "ks-utility 0.0.0 (git+https://github.com/kslabs-apps/ks-core?rev=0a3475d)",
+ "ks-utility",
 ]
 
 [[package]]
@@ -2766,7 +2766,7 @@ version = "0.0.0"
 dependencies = [
  "kosh-core",
  "ks-file-index",
- "ks-utility 0.0.0 (git+https://github.com/kslabs-apps/ks-core?rev=0a3475d)",
+ "ks-utility",
 ]
 
 [[package]]
@@ -2776,20 +2776,15 @@ version = "0.0.0"
 [[package]]
 name = "ks-file-index"
 version = "0.0.0"
-source = "git+https://github.com/kslabs-apps/ks-core?tag=v0.43.0#477bce7413bbf292e48c0dd1c76fd3fa72be969d"
+source = "git+https://github.com/kslabs-apps/ks-core?tag=v0.44.1#ef1e4c91fed777690d1bfd8ab4001219ecf11e83"
 dependencies = [
- "ks-utility 0.0.0 (git+https://github.com/kslabs-apps/ks-core?tag=v0.43.0)",
+ "ks-utility",
 ]
 
 [[package]]
 name = "ks-utility"
 version = "0.0.0"
-source = "git+https://github.com/kslabs-apps/ks-core?tag=v0.43.0#477bce7413bbf292e48c0dd1c76fd3fa72be969d"
-
-[[package]]
-name = "ks-utility"
-version = "0.0.0"
-source = "git+https://github.com/kslabs-apps/ks-core?rev=0a3475d#0a3475df09a69ecaf7c85283aee732af743f1f6c"
+source = "git+https://github.com/kslabs-apps/ks-core?tag=v0.44.1#ef1e4c91fed777690d1bfd8ab4001219ecf11e83"
 dependencies = [
  "ed25519-dalek",
 ]
